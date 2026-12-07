@@ -81,7 +81,7 @@ test('the real credential save and type change bypass the queue and only write S
   const h=harness(),direct=[];
   const app=fs.readFileSync('app/static/js/app.js','utf8');
   h.context.FormData=class {};
-  h.context._credSaveTimers={};h.context.collectCredentials=()=>[{username:'alice',password:'local-password'}];
+  h.context.collectCredentials=()=>[{username:'alice',password:'local-password'}];
   h.context.harmonizeCredentialsToInstances=(_pid,credentials)=>credentials;
   h.context.setTimeout=()=>0;h.context.clearTimeout=()=>{};
   h.context.AUTH.me=async()=>{throw Error('Local type changes must not request connector credentials');};
@@ -93,7 +93,7 @@ test('the real credential save and type change bypass the queue and only write S
     return {ok:true,headers:{get:()=> 'application/json'},json:async()=>data};
   }};
   vm.runInContext(app.slice(app.indexOf('async function http('),app.indexOf('// UI state helpers')),h.context);
-  vm.runInContext(app.slice(app.indexOf('async function _saveCredentialsNow(')),h.context);
+  vm.runInContext(app.slice(app.indexOf('const _credSaveTimers =')),h.context);
   h.rows[1].box.checked=false;h.el('cfg-p-accessforge_url').value='invalid unused AccessForge URL';
   await h.api.setMode('p','on-demand');
   assert.deepEqual(direct.map(call=>[call.options.method,call.url]),[['PATCH','/api/projects/p'],['POST','/api/projects/p/credential-types']]);

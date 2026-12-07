@@ -190,7 +190,7 @@
                     <li><label class="dropdown-item d-flex align-items-center gap-2" for="vm-col-template"><input class="form-check-input m-0" type="checkbox" id="vm-col-template" checked><span>TemplateName/ID</span></label></li>
                     <li>
                       <label class="dropdown-item d-flex align-items-center gap-2" for="vm-col-last_login" title="Uses your Proxmox credentials and the AccessForge URL">
-                        <input class="form-check-input m-0" type="checkbox" id="vm-col-last_login">
+                        <input class="form-check-input m-0" type="checkbox" id="vm-col-last_login" checked>
                         <span>Signed-in</span>
                       </label>
                     </li>
@@ -307,6 +307,9 @@
                   <li><button class="dropdown-item" type="button" onclick="vmAction('clipboard_update')">Configure text copy…</button></li>
                   <li><hr class="dropdown-divider"></li>
                   <li><button class="dropdown-item" type="button" onclick="vmAction('clipboard_reset')">Reset clipboard character counts</button></li>
+                  <li><hr class="dropdown-divider"></li>
+                  <li><button class="dropdown-item" type="button" onclick="vmAction('screenshot_enable')">Enable screenshot</button></li>
+                  <li><button class="dropdown-item" type="button" onclick="vmAction('screenshot_disable')">Disable screenshot</button></li>
                 </ul>
               </div>
               <!-- Users & Access group -->
@@ -852,10 +855,10 @@
       <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary">Save changes</button></div>
     </form></div>
   </div>
-<script src="/static/js/vm_clipboard.js?v=20261120-accessforge-sign-ins"></script>
-<script src="/static/js/vm_manager.js?v=20261121-proxy-history"></script>
+<script src="/static/js/vm_clipboard.js?v=20261206-unlimited-display"></script>
+<script src="/static/js/vm_manager.js?v=20261203-sign-in-column"></script>
   <script src="/static/js/action_history.js?v=20261121-restore-push-source"></script>
-  <script src="/static/js/server_vm_actions.js?v=20261118-clipboard-settings"></script>
+  <script src="/static/js/server_vm_actions.js?v=20261203-screenshot-access"></script>
   <script src="/static/js/plugin_loader.js?v=20261107-neutral-wording"></script>
   <!-- Proxmox Login Modal (session-only, top-level) -->
   <div class="modal fade" id="proxLoginModal" tabindex="-1" aria-hidden="true">
@@ -1024,7 +1027,7 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
         <div class="modal-body">
-          <p class="small text-muted">Review the policy for each selected VM. Restarting CORE interrupts connected nodes.</p>
+          <p class="small text-muted">This policy applies to all selected proxy VMs. Restarting CORE interrupts connected nodes.</p>
           <div id="proxy-restart-targets"></div>
           <div id="proxy-restart-error" class="alert alert-danger d-none mt-3 mb-0" role="alert"></div>
         </div>
@@ -1038,6 +1041,9 @@
   <template id="proxy-restart-target-template">
     <section class="border rounded p-3 mb-2">
       <h6 class="mb-0"><span data-proxy-name></span> <span class="text-muted small ms-2" data-proxy-uplink></span></h6>
+      <label data-proxy-picker class="mt-2" hidden>Load settings from
+        <select class="form-select form-select-sm" data-proxy-settings-from></select>
+      </label>
       <div class="d-flex flex-wrap align-items-center gap-2 my-2">
         <span class="small text-muted" data-proxy-source></span>
         <div class="d-flex flex-wrap gap-2 ms-sm-auto mw-100">

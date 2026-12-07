@@ -310,9 +310,17 @@ function vmEnsureScrollPersistence() {
 document.addEventListener('DOMContentLoaded', vmEnsureScrollPersistence);
 
 // Column visibility per project
-let VM_COLS = { project: false, name: true, cred: true, status: true, state: true, id: true, node: true, template: true, nets: true, screenshot: true, last_login: false, clipboard: true };
+const DEFAULT_VM_COLS = { project: false, name: true, cred: true, status: true, state: true, id: true, node: true, template: true, nets: true, screenshot: true, last_login: true, clipboard: true };
+let VM_COLS = { ...DEFAULT_VM_COLS };
 function vmColsKey(pid) { return `toolhub.vm.mgr.cols.${pid}`; }
-function readVmCols(pid) { try { const base = { project: false, name: true, cred: true, status: true, state: true, id: true, node: true, template: true, nets: true, screenshot: true, last_login: false, clipboard: true }; const raw = JSON.parse(sessionStorage.getItem(vmColsKey(pid)) || '{}') || {}; return { ...base, ...raw }; } catch { return { project: false, name: true, cred: true, status: true, state: true, id: true, node: true, template: true, nets: true, screenshot: true, last_login: false, clipboard: true }; } }
+function readVmCols(pid) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(vmColsKey(pid)) || '{}');
+    return { ...DEFAULT_VM_COLS, ...saved };
+  } catch {
+    return { ...DEFAULT_VM_COLS };
+  }
+}
 function writeVmCols(pid, obj) { try { sessionStorage.setItem(vmColsKey(pid), JSON.stringify(obj || {})); } catch { } }
 
 // Lightweight HTTP helper (fallback if global http() not provided on this page)
@@ -5106,6 +5114,8 @@ function friendlyActionName(action) {
     users_orchestration_disable: 'Disable orchestration access',
     clipboard_update: 'Configure Text Copy',
     clipboard_reset: 'Reset Clipboard Character Counts',
+    screenshot_enable: 'Enable Screenshot',
+    screenshot_disable: 'Disable Screenshot',
     file_transfer_update: 'Configure File Transfer',
     file_upload_enable: 'Enable VM Upload',
     file_upload_disable: 'Disable VM Upload',
@@ -6803,66 +6813,72 @@ function promptProxyRestartSettings(groups) {
   const error = document.getElementById('proxy-restart-error');
   const apply = form.querySelector('button[type="submit"]');
   const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
-  const drafts = new Map();
   host.replaceChildren();
   error.classList.add('d-none');
   apply.disabled = false;
 
-  let rowNumber = 0;
-  for (const [pid, { project, settings }] of groups) {
-    const rows = [];
-    for (const target of settings) {
-      const row = template.content.firstElementChild.cloneNode(true);
-      ++rowNumber;
-      row.querySelector('[data-proxy-name]').textContent = groups.size > 1
-        ? `${project.name || pid} / ${target.name}` : target.name;
-      row.querySelector('[data-proxy-uplink]').textContent = target.uplink;
-      const source = row.querySelector('[data-proxy-source]');
-      const issue = row.querySelector('[data-proxy-default-issue]');
-      const history = row.querySelector('[data-proxy-history]');
-      const runs = target.history || [];
-      runs.forEach((run, index) => history.add(new Option(proxyRunLabel(run, index), String(index))));
-      history.disabled = !runs.length;
-      if (history.disabled) history.title = 'No previous successful runs';
-      const fields = Object.fromEntries([...row.querySelectorAll('[name]')].map(field => [field.name, field]));
-      for (const [key, field] of Object.entries(fields)) {
-        field.id = `proxy-restart-${rowNumber}-${key}`;
-        row.querySelector(`[data-proxy-label="${key}"]`).htmlFor = field.id;
-      }
-      const syncMode = () => { fields.external_addresses.disabled = fields.mode.value === 'full'; };
-      const fill = (policy, sourceLabel, warning = '') => {
-        for (const [key, field] of Object.entries(fields)) {
-          field.value = Array.isArray(policy[key]) ? policy[key].join('\n') : policy[key];
-        }
-        syncMode();
-        source.textContent = sourceLabel;
-        issue.textContent = warning;
-        issue.classList.toggle('d-none', !issue.textContent);
-      };
-      const useDefaults = () => {
-        history.value = '';
-        fill(target.defaults, 'Configuration defaults', target.default_issue);
-      };
-      if (target.has_previous) fill(target.policy, 'Last successfully applied');
-      else useDefaults();
-      row.querySelector('[data-proxy-defaults]').onclick = useDefaults;
-      history.onchange = () => {
-        if (!history.value) return;
-        const index = Number(history.value);
-        fill(runs[index].policy, index === 0 ? 'Last successfully applied' : 'Previous successful run');
-      };
-      row.oninput = event => {
-        if (event.target === history) return;
-        history.value = '';
-        syncMode();
-        source.textContent = 'Edited for this VM';
-        issue.classList.add('d-none');
-      };
-      rows.push({ target, fields });
-      host.appendChild(row);
-    }
-    drafts.set(pid, rows);
+  const targets = [...groups].flatMap(([pid, { project, settings }]) =>
+    settings.map(target => ({ target, label: groups.size > 1 ? `${project.name || pid} / ${target.name}` : target.name })));
+  const multiple = targets.length > 1;
+  const row = template.content.firstElementChild.cloneNode(true);
+  const source = row.querySelector('[data-proxy-source]');
+  const issue = row.querySelector('[data-proxy-default-issue]');
+  const history = row.querySelector('[data-proxy-history]');
+  const settingsFrom = row.querySelector('[data-proxy-settings-from]');
+  const fields = Object.fromEntries([...row.querySelectorAll('[name]')].map(field => [field.name, field]));
+  for (const [key, field] of Object.entries(fields)) {
+    field.id = `proxy-restart-${key}`;
+    row.querySelector(`[data-proxy-label="${key}"]`).htmlFor = field.id;
   }
+  row.querySelector('[data-proxy-name]').textContent = multiple ? `${targets.length} selected proxy VMs` : targets[0].label;
+  row.querySelector('[data-proxy-picker]').hidden = !multiple;
+  if (multiple) {
+    targets.forEach(({ label }, index) => settingsFrom.add(new Option(label, String(index))));
+  }
+
+  let target = targets[0].target;
+  const syncMode = () => { fields.external_addresses.disabled = fields.mode.value === 'full'; };
+  const fill = (policy, sourceLabel, warning = '') => {
+    for (const [key, field] of Object.entries(fields)) {
+      field.value = Array.isArray(policy[key]) ? policy[key].join('\n') : policy[key];
+    }
+    syncMode();
+    source.textContent = sourceLabel;
+    issue.textContent = warning;
+    issue.classList.toggle('d-none', !issue.textContent);
+  };
+  const useDefaults = () => {
+    history.value = '';
+    fill(target.defaults, 'Configuration defaults', target.default_issue);
+  };
+  const loadSource = index => {
+    target = targets[index].target;
+    row.querySelector('[data-proxy-uplink]').textContent = multiple ? '' : target.uplink;
+    const runs = target.history || [];
+    history.options.length = 1;
+    runs.forEach((run, i) => history.add(new Option(proxyRunLabel(run, i), String(i))));
+    history.value = '';
+    history.disabled = !runs.length;
+    history.title = runs.length ? '' : 'No previous successful runs';
+    if (target.has_previous) fill(target.policy, 'Last successfully applied');
+    else useDefaults();
+  };
+  settingsFrom.onchange = () => loadSource(Number(settingsFrom.value));
+  row.querySelector('[data-proxy-defaults]').onclick = useDefaults;
+  history.onchange = () => {
+    if (!history.value) return;
+    const index = Number(history.value);
+    fill(target.history[index].policy, index === 0 ? 'Last successfully applied' : 'Previous successful run');
+  };
+  row.oninput = event => {
+    if (event.target === history || event.target === settingsFrom) return;
+    history.value = '';
+    syncMode();
+    source.textContent = multiple ? 'Edited for all selected VMs' : 'Edited for this VM';
+    issue.classList.add('d-none');
+  };
+  loadSource(0);
+  host.appendChild(row);
 
   return new Promise(resolve => {
     let confirmed = null;
@@ -6879,15 +6895,14 @@ function promptProxyRestartSettings(groups) {
       if (apply.disabled || event.submitter !== apply) return;
       apply.disabled = true;
       error.classList.add('d-none');
-      const changes = [...drafts].map(([pid, rows]) => [pid, rows.map(({ target, fields }) => ({
-        index: target.index, name: target.name,
-        policy: {
-          mode: fields.mode.value,
-          internal_sources: lines(fields.internal_sources),
-          external_addresses: fields.external_addresses.disabled ? [] : lines(fields.external_addresses),
-          translations: lines(fields.translations),
-        },
-      }))]);
+      const policy = {
+        mode: fields.mode.value,
+        internal_sources: lines(fields.internal_sources),
+        external_addresses: fields.external_addresses.disabled ? [] : lines(fields.external_addresses),
+        translations: lines(fields.translations),
+      };
+      const changes = [...groups].map(([pid, { settings }]) =>
+        [pid, settings.map(({ index, name }) => ({ index, name, policy }))]);
       try {
         const validated = await Promise.all(changes.map(async ([pid, targets]) => {
           const settings = await loadProxyRestartSettings(pid, targets);
@@ -7135,10 +7150,11 @@ async function vmActionExecForProject(action, opts = {}, PROJ = null) {
     : listSelectedEntriesForPid(PROJ.id);
   if (!selected.length) { alert('Select at least one VM row in this project.'); return; }
 
-  if (/^file_(upload|download)_(enable|disable)$/.test(action) || ['file_transfer_update', 'clipboard_update', 'clipboard_reset'].includes(action)) {
+  const consolePolicy = ['clipboard_update', 'clipboard_reset', 'screenshot_enable', 'screenshot_disable'].includes(action);
+  if (consolePolicy || action === 'file_transfer_update' || /^file_(upload|download)_(enable|disable)$/.test(action)) {
     if (!hasAuthForProject(PROJ)) { alert('Please log in to Proxmox first.'); return; }
     try {
-      const result = action.startsWith('clipboard_') ? await vmClipboardAction(PROJ, action, selected, opts) : await vmTransferAction(PROJ, action, selected, opts);
+      const result = consolePolicy ? await vmConsolePolicyAction(PROJ, action, selected, opts) : await vmTransferAction(PROJ, action, selected, opts);
       showActionSummary(friendlyActionName(action), result);
       await vmRefresh({project: PROJ, forceRefresh: true, showProgressDialog: false});
     } catch (error) { alert(`${friendlyActionName(action)} failed: ${error.message}`); }
@@ -7909,13 +7925,14 @@ async function vmActionMultiExec(action, opts = {}) {
     byPid.get(entry.pid).push({ index: Number(entry.index), name: entry.name });
   }
   if (byPid.size === 0) { alert('No valid selections.'); return; }
-  if (/^file_(upload|download)_(enable|disable)$/.test(action) || ['file_transfer_update', 'clipboard_update', 'clipboard_reset'].includes(action)) {
+  const consolePolicy = ['clipboard_update', 'clipboard_reset', 'screenshot_enable', 'screenshot_disable'].includes(action);
+  if (consolePolicy || action === 'file_transfer_update' || /^file_(upload|download)_(enable|disable)$/.test(action)) {
     const result = {infos: [], errors: [], skipped: []};
     for (const [pid, targets] of byPid) {
       const project = (ALL_PROJECTS || []).find(p => canonicalPid(p.id) === canonicalPid(pid));
       try {
         if (!project || !hasAuthForPid(pid)) throw new Error('Missing project or Proxmox credentials');
-        const response = action.startsWith('clipboard_') ? await vmClipboardAction(project, action, targets, opts) : await vmTransferAction(project, action, targets, opts);
+        const response = consolePolicy ? await vmConsolePolicyAction(project, action, targets, opts) : await vmTransferAction(project, action, targets, opts);
         for (const key of ['infos', 'errors', 'skipped']) result[key].push(...(response[key] || []));
       } catch (error) { result.errors.push({project: pid, reason: error.message}); }
     }

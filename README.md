@@ -372,8 +372,9 @@ Enter the CORE router node name or numeric ID in the gateway settings (`n3` in t
 
 Edit the defaults in **Configuration**. In VM Manager, select only rows marked
 **Proxy** and choose **State & Network → Configure and Restart Proxy**. The
-editor shows each VM's last successfully applied policy or its Configuration
-defaults. Use **Select previous run config** to recall any of the VM's last ten
+shared editor starts with the first selected VM’s last successful policy or its
+Configuration defaults. For multiple VMs, **Load settings from** selects which
+VM supplies the starting values. The displayed policy applies to the whole selection. Use **Select previous run config** to recall any of the VM's last ten
 unique successful policies or **Use Configuration defaults** to reset the
 editor. Each new translation maps one client TCP port to one backend TCP port.
 
@@ -424,11 +425,13 @@ Changing an allowance or disabling/re-enabling access preserves its usage.
 the selected VMs, preserving their access settings and allowances. Multi-project
 selections use the same queued workflow as other VM actions.
 
-The **Clipboard** column shows characters used and the allowance for both directions. Refresh loads usage
-through the project's AccessForge administrator connection; configure this in
-the AccessForge plugin's **Connection** dialog. The connection must point to the
-same Proxmox address as the project. Missing or unavailable usage is shown as
-`n/a`, never as zero. Account checkout itself can remain disabled.
+The **Clipboard** column shows characters used and the allowance for both directions.
+It loads usage when the table appears, updates about once a minute while the page is
+visible, and updates on Refresh. Usage comes from the AccessForge URL in the
+project’s **Connection Parameters** using the VM Manager Proxmox login or API token.
+The Proxmox credentials need
+`Sys.Modify` on `/`, and AccessForge must serve the same Proxmox cluster.
+Missing or unavailable usage is shown as `n/a`. Account checkout can remain disabled.
 
 Policies and reset identifiers live in the VM's existing `AccessForge` Notes
 object. AccessForge enforces them in its SPICE bridge and stores counts in
@@ -436,8 +439,10 @@ object. AccessForge enforces them in its SPICE bridge and stores counts in
 across container restarts and share it between workers serving the same console
 deployment. Clipboard text is not stored in the usage database. Unicode code
 points are counted; an over-limit selection is rejected in full without spending
-characters. A transfer counts when text crosses the VM boundary, not when the
-same received text is copied again within the browser.
+characters. Client → VM characters count once when **Copy to VM** is clicked.
+The button has a five-second cooldown. Copying and pasting inside the VM uses
+no allowance, including repeated pastes of text sent from AccessForge. VM → client
+characters count when text is retrieved from the VM.
 
 AccessForge shows the remaining allowance in its clipboard panel. If either
 direction has a limit, both automatic-sharing switches are turned off and
@@ -446,6 +451,11 @@ guest clipboard changes alone do not spend characters. New settings and resets
 are picked up by open consoles. Upgrade both SCE-web and `CIT_vm_accessor` for
 these controls. They govern AccessForge SPICE traffic; direct Proxmox and native
 console connections use their own controls.
+
+Use **VM Manager → Clipboard Access → Enable screenshot** or **Disable screenshot**
+to control the **Take screenshot** button in the AccessForge SPICE console for
+selected QEMU VMs. VMs without a screenshot policy keep the button enabled.
+Upgrade both SCE-web and AccessForge to use these actions.
 
 ## CTF platform plugins
 
@@ -611,11 +621,11 @@ Administrator usernames default to `@pam` when no realm is provided, matching VM
 
 For an authentication-related 502 on another AccessForge instance, check that instance's `/healthz` configuration output and its `PROXMOX_HOST`/`PROXMOX_PORT` environment values. `pve.example.edu` is the sample hostname, not a configured cluster. Recreate AccessForge's `proxclient` container after changing its `.env`. Its `VERIFY_SSL` controls the connection to Proxmox independently of SCE-web's **Verify SSL certificates** option for AccessForge. Known backend diagnostics are shown in SCE-web; unrecognized server errors keep the generic application/reverse-proxy guidance without exposing internal response bodies.
 
-In VM Manager, enable **Signed-in** in **Columns**. It shows **Active** for accounts with an active AccessForge dashboard or SPICE console session and shows the most recent session as a range such as `01h 02m - 00h 01m ago` after it ends. The end time is the recorded sign-out or, if check-ins stopped, the last browser check-in. Hover to see the recorded times. Older sessions with only a sign-in timestamp show that time. Click **Signed-in** to sort by session end time, with active sessions first and unknown end times last. The column updates on **Refresh**, when you return to VM Manager, and once a minute while it is visible. It uses the Proxmox login or API token used by VM Manager. Set the **AccessForge URL** in Connection Parameters if SCE-web lacks an existing destination for that Proxmox address. AccessForge checks for `Sys.Modify` on `/` and can verify a different node address against its cluster membership. If the column says **Update AccessForge**, update the AccessForge source and recreate its application container. After upgrading AccessForge, reload existing sessions to start presence tracking. Session ranges are captured for new sign-ins.
+VM Manager shows **Signed-in** by default. Use **Columns** to change its visibility. It shows **Active** for accounts with an active AccessForge dashboard or SPICE console session and shows the most recent session as a range such as `01h 02m - 00h 01m ago` after it ends. The end time is the recorded sign-out or, if check-ins stopped, the last browser check-in. Hover to see the recorded times. Older sessions with only a sign-in timestamp show that time. Click **Signed-in** to sort by session end time, with active sessions first and unknown end times last. The column updates on **Refresh**, when you return to VM Manager, and once a minute while it is visible. It uses the Proxmox login or API token used by VM Manager. Set the **AccessForge URL** in Connection Parameters if SCE-web lacks an existing destination for that Proxmox address. AccessForge checks for `Sys.Modify` on `/` and can verify a different node address against its cluster membership. If the column says **Update AccessForge**, update the AccessForge source and recreate its application container. After upgrading AccessForge, reload existing sessions to start presence tracking. Session ranges are captured for new sign-ins.
 
 Configuration → Connection Parameters shows separate URL and **API Port** inputs for CTFd, CTF-RPG, and AccessForge. AccessForge's row appears only when its plugin is enabled and uses your per-user/project connection settings. Changing its destination clears the saved password; open **Credential Checkouts → Connection** to authenticate to the new destination. Existing URLs containing a custom port are split automatically. CTF-RPG certificate verification is configured in its manager's Connection dialog.
 
-With the AccessForge plugin enabled, the Configuration **Credentials** card includes per-row selection checkboxes and **Select all credentials**. In the credential mode combobox, choose **On-demand (checkout)** or **Permanent** to save the selected credential types locally without an AccessForge connection. On-Demand accounts appear in Credential Checkouts immediately, even while disconnected. Their status is **Unknown** until a successful refresh; missing accounts remain listed as **Not synced**, and registered accounts without remote checkout eligibility show **Not enabled**. Use **Credential Checkouts → Accounts → Enable** to publish selected On-Demand credentials and enable their AccessForge access and remote checkout eligibility. Changing type in Configuration does not modify remote eligibility, assignments, or logins; use **AccessForge Checkouts → Mark Permanent** to stop remote checkouts for an already published account. A leading status icon in each credential row shows its cached publication/checkout state; hover or focus the icon for details, including the assigned name/email. Disabled AccessForge access remains disabled until explicitly enabled through Credential Checkouts. Project secrets, email verification, and the pool's overall checkout policy remain managed in AccessForge.
+With the AccessForge plugin enabled, the Configuration **Credentials** card includes per-row selection checkboxes and **Select all credentials**. In the credential mode combobox, choose **On-demand (checkout)** or **Permanent** to save the selected credential types locally without an AccessForge connection. On-Demand accounts appear in Credential Checkouts immediately, even while disconnected. Their status is **Unknown** until a successful refresh; missing accounts remain listed as **Not synced**, and registered accounts without remote checkout eligibility show **Not enabled**. Use **Credential Checkouts → Accounts → Enable** to publish selected On-Demand credentials and enable their AccessForge access and remote checkout eligibility. To take a published account out of checkout, relinquish any active assignment and use **AccessForge → Checkouts → Accounts → Remove**. The account can then use regular Proxmox sign-in through AccessForge. Set its type to **Permanent** in DeployForge Configuration to update the local setting. A leading status icon in each credential row shows its cached publication/checkout state; hover or focus the icon for details, including the assigned name/email. For accounts still in the pool, use **Credential Checkouts → Accounts → Enable** to restore disabled AccessForge access. Project secrets, email verification, and the pool's overall checkout policy remain managed in AccessForge.
 
 1. On AccessForge, set `ENABLE_ACCOUNT_CHECKOUT=true` and a strong, stable `FLASK_SECRET_KEY`. Preserve its `data/` directory (or `CHECKOUT_DATA_DIR`). Restart/recreate AccessForge after changing environment variables.
 2. Provision and synchronize the project's accounts in Proxmox. In SCE-web's **Credential Checkouts** tab, select the project and configure its AccessForge URL and administrator username/password. Use an account with `Sys.Modify` on `/` in AccessForge's configured Proxmox cluster. Check **Save credentials**, then **Save**, to keep credentials encrypted on the SCE-web server for your user and project across browser sessions; existing saved connections restore the checkbox as checked. If unchecked, credentials stay only in the current browser tab's session, survive a page reload, and are supplied with each operation. Saving unchecked removes any previously saved password from SCE-web and requires entering it again when switching from a server-saved connection. URL, username, TLS preference, and cached status remain available. Passwords are excluded from ordinary project payloads, connection responses, and exports. HTTPS certificate verification is on by default; plain HTTP is accepted only for loopback development URLs.

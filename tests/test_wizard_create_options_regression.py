@@ -1070,7 +1070,8 @@ class WizardCreateOptionsRegressionTests(unittest.TestCase):
               };
 
               const pid = 'proj';
-              document.getElementById(`cfg-${pid}-instances`).value = '2';
+              const count = document.getElementById(`cfg-${pid}-instances`);
+              count.value = count.defaultValue = '2';
               const fileInput = document.getElementById(`cfg-${pid}-cred-file`);
               fileInput.files = [{ text: async () => 'new-user,new-password' }];
 
@@ -1109,6 +1110,111 @@ class WizardCreateOptionsRegressionTests(unittest.TestCase):
         )
 
         self._run_node_regression(harness)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for frontend config regression checks')
+    def test_clone_count_preserves_credentials_and_confirms_removals(self):
+        self._run_node_regression(textwrap.dedent(
+            """
+            (async () => {
+              const assert = (condition, message) => {
+                if (!condition) throw new Error(message);
+              };
+              const config = document.getElementById('cfg-proj-instances');
+              const credentials = document.getElementById('cred-proj-instances');
+              config.isConnected = true;
+              setInstanceCountInputs(config, credentials, 3);
+              const original = [
+                { username: 'alice', password: 'alice-password' },
+                { username: 'bob', password: 'bob-password' },
+                { username: 'user4', password: 'custom-password' },
+              ];
+              let rows = original;
+              collectCredentials = () => rows.slice();
+              renderCredentials = (_pid, next) => { rows = next; return ''; };
+
+              const events = [], prompts = [], requests = [];
+              let selection = 'cancel';
+              let failSave = false;
+              window.showConfirmModal = async (_title, message, options) => {
+                prompts.push({ message, options });
+                return selection;
+              };
+              downloadCredentials = (_pid, backup) => {
+                events.push('download');
+                assert(JSON.stringify(backup) === JSON.stringify(rows), 'CSV must contain all credentials before removal');
+                return true;
+              };
+              http = async (_method, _url, body) => {
+                events.push('save');
+                requests.push(body);
+                if (failSave) throw new Error('Save failed');
+                return body;
+              };
+
+              const timers = new Map();
+              setTimeout = (callback, delay) => {
+                const id = Symbol();
+                if (delay === 600) timers.set(id, callback);
+                return id;
+              };
+              clearTimeout = id => timers.delete(id);
+              let saving;
+              const save = saveInstanceCount;
+              saveInstanceCount = (...args) => { saving = save(...args); };
+              const type = (input, count) => {
+                input.value = String(count);
+                onInstancesChange('proj', input);
+              };
+              const settle = async () => {
+                saving = undefined;
+                for (const callback of timers.values()) callback();
+                timers.clear();
+                await saving;
+              };
+              const countsEqual = count => [config, credentials].every(input =>
+                input.value === String(count) && input.defaultValue === String(count)
+              );
+
+              type(config, 4);
+              type(credentials, 3);
+              await settle();
+              assert(countsEqual(3) && rows === original, 'Reverting a quick increase must keep the original count and rows');
+              assert(requests.length === 0 && prompts.length === 0, 'A reverted edit must neither save nor prompt');
+
+              type(config, 1);
+              await settle();
+              assert(prompts[0].message.includes('remove 2 accounts'), 'The warning must show the number of accounts being removed');
+              assert(prompts[0].options.noText === 'Download and Confirm', 'The warning must offer a CSV backup');
+              assert(countsEqual(3) && rows === original && requests.length === 0, 'Cancel must restore both inputs and leave credentials intact');
+
+              type(credentials, 4);
+              await settle();
+              assert(countsEqual(4) && prompts.length === 1 && requests.length === 1, 'Increasing must save both inputs without a warning');
+              assert(requests[0].instances === 4 && requests[0].credentials.length === 4, 'Count and credentials must be sent in the same request');
+              assert(JSON.stringify(rows.slice(0, 3)) === JSON.stringify(original), 'The increase must preserve existing usernames and passwords');
+              assert(rows[3].username !== 'user4', 'The generated username must not duplicate an existing username');
+
+              selection = 'no';
+              type(config, 2);
+              await settle();
+              assert(events.join(',') === 'save,download,save', 'The CSV download must start before saving the reduction');
+              assert(countsEqual(2) && JSON.stringify(rows) === JSON.stringify(original.slice(0, 2)), 'The reduction must retain the first two credentials');
+
+              selection = 'yes';
+              failSave = true;
+              type(credentials, 1);
+              await settle();
+              assert(countsEqual(2) && rows.length === 2, 'A failed reduction must retain the count and credentials');
+
+              failSave = false;
+              type(credentials, 1);
+              await settle();
+              assert(prompts.at(-1).message.includes('remove 1 account from'), 'The warning must also handle a single account');
+              assert(countsEqual(1) && rows.length === 1, 'Confirm alone must save the reduction');
+              assert(events.filter(event => event === 'download').length === 1, 'Confirm alone must not trigger a download');
+            })();
+            """
+        ))
 
 
 if __name__ == '__main__':

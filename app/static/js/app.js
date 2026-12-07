@@ -5691,7 +5691,6 @@ async function autoSaveProjectField(pid) {
     proxmox_api_port: Number(document.getElementById(`cfg-${pid}-proxmox_api_port`)?.value),
     proxmox_ssh_port: Number(document.getElementById(`cfg-${pid}-proxmox_ssh_port`)?.value),
     proxmox_node: document.getElementById(`cfg-${pid}-proxmox_node`)?.value?.trim() || '',
-    instances: Number(document.getElementById(`cfg-${pid}-instances`)?.value),
     tag: tagVal,
     // Advanced Proxmox
     proxmox_vm_config_path: document.getElementById(`cfg-${pid}-proxmox_vm_config_path`)?.value?.trim(),
@@ -7392,8 +7391,9 @@ function renderProjectCard(p) {
             <div class="col-12" data-plugin="accessforge"><div id="cfg-${p.id}-accessforge_status" class="small" role="status" aria-live="polite"></div></div>
             <div class="col-12"><hr class="my-3"/></div>
             <div class="col-md-6">
-              <label class="form-label" title="Number of instances">Number of VM Clones to Create</label>
-              <input id="cfg-${p.id}-instances" type="number" min="1" class="form-control form-control-sm" value="${p.instances ?? 10}" oninput="onInstancesChange('${p.id}'); debounceProjectSave('${p.id}','instances')" onchange="onInstancesChange('${p.id}'); debounceProjectSave('${p.id}','instances')" title="Total instances to provision" />
+              <label class="form-label" for="cfg-${p.id}-instances">Number of VM Clones to Create</label>
+              <input id="cfg-${p.id}-instances" type="number" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" required class="form-control form-control-sm" value="${p.instances ?? 10}"
+                oninput="onInstancesChange('${p.id}', this)" onblur="if (!this.checkValidity()) this.value = this.defaultValue" title="Total instances to provision" />
             </div>
             <div class="col-md-6">
               <label class="form-label" title="Suffix inserted before the instance index (letters and dashes)">Project Tag</label>
@@ -7430,10 +7430,9 @@ function renderProjectCard(p) {
               <div class="d-flex flex-wrap gap-2 justify-content-between align-items-end mb-2">
                 <label class="form-label mb-0" title="One credential pair per instance">Credentials (username / password)</label>
                 <div class="d-flex flex-wrap align-items-center gap-2">
-                  <label class="form-label mb-0 small text-muted" style="white-space: nowrap;">Number of VM Clones/Users:</label>
-                  <input type="number" id="cred-${p.id}-instances" min="1" class="form-control form-control-sm" style="width: 70px;" value="${p.instances ?? 10}" 
-                    oninput="document.getElementById('cfg-${p.id}-instances').value = this.value; onInstancesChange('${p.id}'); debounceProjectSave('${p.id}','instances')" 
-                    onchange="document.getElementById('cfg-${p.id}-instances').value = this.value; onInstancesChange('${p.id}'); debounceProjectSave('${p.id}','instances')" />
+                  <label class="form-label mb-0 small text-muted" for="cred-${p.id}-instances" style="white-space: nowrap;">Number of VM Clones/Users:</label>
+                  <input type="number" id="cred-${p.id}-instances" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" required class="form-control form-control-sm" style="width: 70px;" value="${p.instances ?? 10}"
+                    oninput="onInstancesChange('${p.id}', this)" onblur="if (!this.checkValidity()) this.value = this.defaultValue" />
                 </div>
               </div>
               <div class="d-flex flex-nowrap align-items-center gap-2 mb-2 overflow-auto" role="group" aria-label="Credential controls">
@@ -10298,7 +10297,7 @@ function addCredentialRow(pid) {
     const host = document.getElementById(`cred-${pid}-list`);
     if (!host) return;
     const currentList = collectCredentials(pid);
-    const inst = Number(document.getElementById(`cfg-${pid}-instances`)?.value || 0);
+    const inst = configuredInstanceCount(pid);
     const digits = Math.max(String(inst).length, 1);
     const pad = (n) => String(n).padStart(digits, '0');
     const randPwd = () => {
@@ -10328,9 +10327,11 @@ function collectCredentials(pid) {
     return { username: (inputs[0]?.value || '').trim(), password: (inputs[1]?.value || '').trim() };
   }).filter(c => c.username);
 }
-function harmonizeCredentialsToInstances(pid, creds) {
-  const inst = Number(document.getElementById(`cfg-${pid}-instances`)?.value || 0);
-  const arr = Array.isArray(creds) ? creds.slice(0, Math.max(inst, 0)) : [];
+function configuredInstanceCount(pid) {
+  return Number(document.getElementById(`cfg-${pid}-instances`)?.defaultValue || 0);
+}
+function harmonizeCredentialsToInstances(pid, creds, inst = configuredInstanceCount(pid)) {
+  const arr = creds.slice();
   if (arr.length < inst) {
     const digits = Math.max(String(inst).length, 1);
     const pad = (n) => String(n).padStart(digits, '0');
@@ -10340,15 +10341,19 @@ function harmonizeCredentialsToInstances(pid, creds) {
       for (let i = 0; i < 8; i++) s += chars[Math.floor(Math.random() * chars.length)];
       return s;
     };
+    const usernames = new Set(arr.map(credential => credential.username));
+    let index = arr.length + 1;
     while (arr.length < inst) {
-      arr.push({ username: `user${pad(arr.length + 1)}`, password: randPwd() });
+      const username = `user${pad(index++)}`;
+      if (usernames.has(username)) continue;
+      arr.push({ username, password: randPwd() });
     }
   }
   return arr;
 }
 function updateCredControls(pid) {
   try {
-    const inst = Number(document.getElementById(`cfg-${pid}-instances`)?.value || 0);
+    const inst = configuredInstanceCount(pid);
     const list = collectCredentials(pid);
     const addBtn = document.getElementById(`cred-add-${pid}`);
     if (addBtn) addBtn.disabled = list.length >= inst && inst > 0;
@@ -10367,32 +10372,91 @@ function updateCredDownloadState(pid) {
   } catch { }
 }
 
-// Harmonize credential rows when Instances or Tag change
-function onInstancesChange(pid) {
+const instanceChangeTimers = new WeakMap();
+
+function onInstancesChange(pid, input) {
+  const configInput = document.getElementById(`cfg-${pid}-instances`);
+  const credentialsInput = document.getElementById(`cred-${pid}-instances`);
+  const otherInput = input === configInput ? credentialsInput : configInput;
+  clearTimeout(instanceChangeTimers.get(configInput));
+  instanceChangeTimers.delete(configInput);
+
+  const count = Number(input.value);
+  const valid = Number.isSafeInteger(count) && count >= 1;
+  otherInput.value = valid ? input.value : otherInput.defaultValue;
+  if (!valid || count === configuredInstanceCount(pid)) return;
+
+  // A number field emits input events for intermediate text and spinner steps.
+  instanceChangeTimers.set(configInput, setTimeout(() => {
+    instanceChangeTimers.delete(configInput);
+    if (configInput.isConnected && Number(configInput.value) === count) {
+      void saveInstanceCount(pid, configInput, credentialsInput, count);
+    }
+  }, 600));
+}
+
+function setInstanceCountInputs(configInput, credentialsInput, count) {
+  for (const input of [configInput, credentialsInput]) {
+    input.value = input.defaultValue = String(count);
+  }
+}
+
+function lockCredentialEditor(pid, configInput, credentialsInput) {
+  const section = document.getElementById(`creds-${pid}`);
+  const sectionWasInert = section.inert;
+  const activeInput = document.activeElement;
+  configInput.disabled = credentialsInput.disabled = true;
+  section.inert = true;
+  return () => {
+    configInput.disabled = credentialsInput.disabled = false;
+    section.inert = sectionWasInert;
+    if ((activeInput === configInput || activeInput === credentialsInput) && document.activeElement === document.body) {
+      activeInput.focus();
+    }
+  };
+}
+
+async function saveInstanceCount(pid, configInput, credentialsInput, count) {
+  const previousCount = configuredInstanceCount(pid);
+  const host = document.getElementById(`cred-${pid}-list`);
+  const current = collectCredentials(pid);
+  const removed = count < previousCount ? Math.max(0, current.length - count) : 0;
+  const unlock = lockCredentialEditor(pid, configInput, credentialsInput);
   try {
-    const instInput = document.getElementById(`cfg-${pid}-instances`);
-    const inst = Number(instInput?.value || 0);
-    const credInst = document.getElementById(`cred-${pid}-instances`);
-    if (credInst && Number(credInst.value) !== inst) {
-      credInst.value = inst;
+    if (removed > 0) {
+      const accounts = removed === 1 ? '1 account' : `${removed} accounts`;
+      const selection = await window.showConfirmModal(
+        'Reduce VM clone count?',
+        `Reducing the clone count from ${previousCount} to ${count} will remove ${accounts} from this project's credential list. You can download the full list as a CSV before continuing.`,
+        {
+          noText: 'Download and Confirm',
+          confirmText: 'Confirm',
+          confirmClass: 'btn-danger',
+        }
+      );
+      if (!configInput.isConnected || (selection !== 'yes' && selection !== 'no')) return;
+      if (selection === 'no' && !downloadCredentials(pid, current)) return;
     }
-    if (instInput && Number(instInput.value) !== inst) {
-      instInput.value = inst;
-    }
-    const warn = document.getElementById(`cred-warn-${pid}`);
-    const current = collectCredentials(pid);
-    const next = harmonizeCredentialsToInstances(pid, current);
-    // Re-render only if row count differs or we need to pad/trim
-    if (next.length !== current.length) {
-      const host = document.getElementById(`cred-${pid}-list`);
-      if (host) host.innerHTML = renderCredentials(pid, next);
+
+    const remaining = removed > 0 ? current.slice(0, count) : current;
+    const credentials = harmonizeCredentialsToInstances(pid, remaining, count);
+    const saved = await _saveCredentialsNow(pid, { instances: count }, { credentials, direct: true });
+    if (!saved || !configInput.isConnected) return;
+
+    setInstanceCountInputs(configInput, credentialsInput, count);
+    if (credentials.length !== current.length) {
+      host.innerHTML = renderCredentials(pid, credentials);
+      const warn = document.getElementById(`cred-warn-${pid}`);
       if (warn) warn.textContent = '';
-      updateCredControls(pid);
-      onCredentialChanged(pid);
-    } else {
-      updateCredControls(pid);
     }
-  } catch { }
+    updateCredControls(pid);
+  } catch (error) {
+    showToast(error.message || 'Failed to change the VM clone count', 'danger');
+  } finally {
+    configInput.value = configInput.defaultValue;
+    credentialsInput.value = credentialsInput.defaultValue;
+    unlock();
+  }
 }
 
 function onTagChange(pid) {
@@ -10406,6 +10470,7 @@ function onTagChange(pid) {
 
 // CSV upload: replace credentials up to Instances
 async function uploadCredentialsFile(pid) {
+  let unlock;
   try {
     const input = document.getElementById(`cfg-${pid}-cred-file`);
     const warn = document.getElementById(`cred-warn-${pid}`);
@@ -10426,7 +10491,15 @@ async function uploadCredentialsFile(pid) {
         let inQ = false;
         for (let j = 0; j < s.length; j++) {
           const ch = s[j];
-          if (ch === '"') { inQ = !inQ; continue; }
+          if (ch === '"') {
+            if (inQ && s[j + 1] === '"') {
+              cur += ch;
+              j += 1;
+            } else {
+              inQ = !inQ;
+            }
+            continue;
+          }
           if (!inQ && ch === ',') { out.push(cur); cur = ''; continue; }
           cur += ch;
         }
@@ -10444,9 +10517,25 @@ async function uploadCredentialsFile(pid) {
       if (!a && !b) continue;
       creds.push({ username: a, password: b });
     }
-    let inst = Number(document.getElementById(`cfg-${pid}-instances`)?.value || 0);
-    let instanceCountChanged = false;
-    if (inst > 0 && creds.length !== inst && creds.length > 0) {
+    input.value = '';
+    if (creds.length === 0) {
+      if (warn) warn.textContent = 'No valid rows found. Expected two columns: username,password';
+      return;
+    }
+    if (document.getElementById(input.id) !== input) return;
+    const configInput = document.getElementById(`cfg-${pid}-instances`);
+    const credentialsInput = document.getElementById(`cred-${pid}-instances`);
+    if (configInput.disabled) {
+      showToast('Wait for the clone count to finish saving, then select the CSV again.', 'warning');
+      return;
+    }
+    const previousCount = configuredInstanceCount(pid);
+    clearTimeout(instanceChangeTimers.get(configInput));
+    instanceChangeTimers.delete(configInput);
+    setInstanceCountInputs(configInput, credentialsInput, previousCount);
+    unlock = lockCredentialEditor(pid, configInput, credentialsInput);
+    let inst = previousCount;
+    if (inst > 0 && creds.length !== inst) {
       const msg = `The CSV contains ${creds.length} rows, but the number of VM clones/users is currently set to ${inst}.\n\nWould you like to change the number of clones/users to ${creds.length} to match the file?`;
       const selection = await window.showConfirmModal("Update Instance Count?", msg, {
         confirmText: "Yes, Change Count",
@@ -10455,30 +10544,22 @@ async function uploadCredentialsFile(pid) {
         noClass: "btn-outline-secondary",
         cancelText: "Cancel Import"
       });
-      if (selection === 'cancel') {
-        try { input.value = ''; } catch { }
-        return;
-      }
+      if (selection === 'cancel' || document.getElementById(input.id) !== input) return;
       if (selection === 'yes') {
-        const instInput = document.getElementById(`cfg-${pid}-instances`);
-        if (instInput) {
-          instInput.value = creds.length;
-          onInstancesChange(pid);
-          inst = creds.length;
-          instanceCountChanged = true;
-        }
+        inst = creds.length;
       }
     }
-    if (creds.length === 0) {
-      if (warn) warn.textContent = 'No valid rows found. Expected two columns: username,password';
-      try { input.value = ''; } catch { }
-      return;
-    }
-    let applied = inst > 0 ? creds.slice(0, inst) : creds;
+    const applied = inst > 0 ? creds.slice(0, inst) : creds;
     // CSV upload is a replacement operation. If the user keeps a larger
     // instance count, generate credentials for missing rows instead of
     // retaining usernames/passwords from the previous list.
-    const replacement = inst > 0 ? harmonizeCredentialsToInstances(pid, applied) : applied;
+    const replacement = harmonizeCredentialsToInstances(pid, applied, inst);
+    // Save the CSV replacement directly, without running the clone-count warning
+    // for the count the user already approved in the import dialog.
+    const saved = await _saveCredentialsNow(pid, inst === previousCount ? undefined : { instances: inst }, { credentials: replacement });
+    if (!saved || document.getElementById(input.id) !== input) return;
+    if (inst !== previousCount) setInstanceCountInputs(configInput, credentialsInput, inst);
+
     const host = document.getElementById(`cred-${pid}-list`);
     if (host) {
       host.innerHTML = renderCredentials(pid, replacement);
@@ -10488,24 +10569,19 @@ async function uploadCredentialsFile(pid) {
       else if (inst > 0 && applied.length < inst) warn.textContent = `Imported ${applied.length} rows and generated ${inst - applied.length} replacement credential(s).`;
       else warn.textContent = `Imported ${applied.length} rows.`;
     }
-    // Clear the file input so the same file can be re-selected later
-    try { input.value = ''; } catch { }
     updateCredControls(pid);
-    // Persist before reporting success. A debounced save could be cancelled by
-    // navigating to VM Manager immediately after selecting the CSV.
-    const saved = await _saveCredentialsNow(pid, instanceCountChanged ? { instances: inst } : undefined);
-    if (saved) {
-      try { showToast('Credentials imported from CSV', 'success'); } catch { }
-    }
+    showToast('Credentials imported from CSV', 'success');
   } catch (e) {
     try { showToast('Failed to import CSV: ' + (e?.message || e), 'danger'); } catch { }
+  } finally {
+    unlock?.();
   }
 }
 
 // Auto-generate credentials: one per Instance with 8-char uppercase passwords
 function generateCredentials(pid) {
   try {
-    const inst = Number(document.getElementById(`cfg-${pid}-instances`)?.value || 0);
+    const inst = configuredInstanceCount(pid);
     const digits = String(inst).length;
     const pad = (n) => String(n).padStart(digits, '0');
     const randPwd = () => {
@@ -10527,16 +10603,12 @@ function generateCredentials(pid) {
 }
 
 // Download credentials as CSV
-function downloadCredentials(pid) {
+function downloadCredentials(pid, rows = collectCredentials(pid)) {
   try {
-    const rows = collectCredentials(pid).filter(c => c && c.username);
-    if (rows.length === 0) { showToast('No credentials to download', 'warning'); return; }
+    if (rows.length === 0) { showToast('No credentials to download', 'warning'); return false; }
+    const csvField = value => /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
     const header = 'username,password';
-    const csv = [header].concat(rows.map(c => {
-      const u = String(c.username || '').replaceAll('"', '""');
-      const p = String(c.password || '').replaceAll('"', '""');
-      return /[,\n\r]/.test(u) || /[,\n\r]/.test(p) ? `"${u}","${p}"` : `${u},${p}`;
-    })).join('\n');
+    const csv = [header, ...rows.map(c => `${csvField(c.username)},${csvField(c.password)}`)].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -10545,10 +10617,15 @@ function downloadCredentials(pid) {
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 0);
-  } catch { }
+    return true;
+  } catch {
+    showToast('Failed to download credentials', 'danger');
+    return false;
+  }
 }
 // Credential auto-save (usernames/passwords)
 const _credSaveTimers = {};
+const credentialSaveRequests = new Map();
 function onCredentialChanged(pid) {
   updateCredDownloadState(pid);
   ConfigIntegrations.syncSelection(pid);
@@ -10568,24 +10645,30 @@ function onCredentialChanged(pid) {
   if (status) { status.textContent = 'Saving…'; status.className = 'small text-muted'; }
   _credSaveTimers[pid] = setTimeout(() => _saveCredentialsNow(pid), 600);
 }
-async function _saveCredentialsNow(pid, additionalProjectFields = undefined, { direct = false } = {}) {
+async function _saveCredentialsNow(pid, additionalProjectFields = undefined, {
+  direct = false,
+  credentials = harmonizeCredentialsToInstances(pid, collectCredentials(pid)),
+} = {}) {
   if (_credSaveTimers[pid]) {
     try { clearTimeout(_credSaveTimers[pid]); } catch { }
   }
   delete _credSaveTimers[pid];
+  const extraFields = additionalProjectFields || {};
+  // A previously started autosave must finish before a resize can write its
+  // count and credential list together.
+  const request = Promise.resolve(credentialSaveRequests.get(pid)).catch(() => {}).then(() =>
+    http('PATCH', `/api/projects/${pid}`, { ...extraFields, credentials }, { direct })
+  );
+  credentialSaveRequests.set(pid, request);
   try {
-    const creds = harmonizeCredentialsToInstances(pid, collectCredentials(pid));
-    const extraFields = (additionalProjectFields && typeof additionalProjectFields === 'object')
-      ? additionalProjectFields
-      : {};
-    const savedProject = await http('PATCH', `/api/projects/${pid}`, { ...extraFields, credentials: creds }, { direct });
+    const savedProject = await request;
     try {
       const cache = window.PROJ_CACHE || {};
       const cachedProject = cache[pid] || {};
       cache[pid] = {
         ...cachedProject,
         ...extraFields,
-        credentials: Array.isArray(savedProject?.credentials) ? savedProject.credentials : creds,
+        credentials: Array.isArray(savedProject?.credentials) ? savedProject.credentials : credentials,
       };
       window.PROJ_CACHE = cache;
     } catch { }
@@ -10597,5 +10680,7 @@ async function _saveCredentialsNow(pid, additionalProjectFields = undefined, { d
     if (status) { status.textContent = 'Error'; status.className = 'small text-danger'; }
     try { showToast(e.message || 'Failed to auto-save credentials', 'danger'); } catch { }
     return false;
+  } finally {
+    if (credentialSaveRequests.get(pid) === request) credentialSaveRequests.delete(pid);
   }
 }

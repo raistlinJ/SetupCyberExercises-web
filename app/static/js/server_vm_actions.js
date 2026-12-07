@@ -36,6 +36,8 @@ function buildServerVmSteps(action, options, projects) {
       add('file_transfer', { ['file_' + direction]: operation === 'enable' });
     } else if (action === 'clipboard_update' || action === 'clipboard_reset') {
       add('clipboard', action === 'clipboard_reset' ? {reset_counts: true} : options.clipboardPolicy);
+    } else if (action === 'screenshot_enable' || action === 'screenshot_disable') {
+      add('screenshot', {screenshot: action === 'screenshot_enable'});
     } else if (action === 'users_access_enable' || action === 'users_access_disable') {
       accessibility(action === 'users_access_enable');
     } else if (action === 'users_orchestration_enable' || action === 'users_orchestration_disable') {

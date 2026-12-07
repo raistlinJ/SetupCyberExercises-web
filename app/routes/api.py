@@ -18636,16 +18636,27 @@ def instances_file_transfer(pid):
 @api_bp.route("/projects/<pid>/instances/actions/materials", methods=["POST"])
 @_secure_route(required_roles=['admin'])
 def instances_materials(pid):
-    return _sync_accessforge_metadata(pid, materials_only=True)
+    return _sync_accessforge_metadata(pid, 'materials')
 
 
 @api_bp.route("/projects/<pid>/instances/actions/clipboard", methods=["POST"])
 @_secure_route(required_roles=['admin'])
 def instances_clipboard(pid):
-    return _sync_accessforge_metadata(pid, clipboard_only=True)
+    return _sync_accessforge_metadata(pid, 'clipboard')
 
 
-def _sync_accessforge_metadata(pid, materials_only=False, clipboard_only=False):
+@api_bp.post('/projects/<pid>/instances/actions/screenshot')
+@_secure_route(required_roles=['admin'])
+def instances_screenshot(pid):
+    return _sync_accessforge_metadata(pid, 'screenshot')
+
+
+def _sync_accessforge_metadata(pid, operation='file_transfer'):
+    materials_only = operation == 'materials'
+    clipboard_only = operation == 'clipboard'
+    screenshot_only = operation == 'screenshot'
+    label = {'materials': 'materials', 'clipboard': 'clipboard access',
+             'screenshot': 'screenshot access', 'file_transfer': 'transfer policy'}[operation]
     proj = _store().get(pid)
     if not proj:
         return jsonify(error="Project not found"), 404
@@ -18653,6 +18664,10 @@ def _sync_accessforge_metadata(pid, materials_only=False, clipboard_only=False):
     if not isinstance(body, dict):
         return jsonify(error="Invalid transfer request"), 400
     requested = {} if materials_only else {key: body[key] for key in ("file_upload", "file_download") if key in body}
+    if screenshot_only:
+        if not isinstance(body.get('screenshot'), bool):
+            return jsonify(error='screenshot must be a boolean'), 400
+        requested = {'screenshot': body['screenshot']}
     clipboard_settings_changed = False
     if clipboard_only:
         try:
@@ -18701,21 +18716,25 @@ def _sync_accessforge_metadata(pid, materials_only=False, clipboard_only=False):
                            verify=body.get('verifySSL', proj.proxmox_verify_ssl is not False))
     mapped, skipped, errors = _resolve_targets_to_vm_info(proj, client, targets)
     result = {'infos': [], 'skipped': skipped, 'errors': errors}
-    access_for = _user_access_checker(client) if requested else None
-    for target in _job_items(pid, mapped, 'materials' if materials_only else 'clipboard' if clipboard_only else 'file_transfer',
-                             'Updating VM materials' if materials_only else 'Updating VM clipboard access' if clipboard_only else 'Updating VM transfer policy',
+    access_for = _user_access_checker(client) if requested and not screenshot_only else None
+    for target in _job_items(pid, mapped, operation, f'Updating VM {label}',
                              report=_queue_progress_reporter(),
                              summary=lambda: f"{len(result['infos'])} updated, {len(result['errors'])} errors"):
         try:
             is_lxc = target.get('type') == 'lxc'
             if target.get('type') != 'qemu' and not (materials_only and is_lxc):
-                result['skipped'].append({'name': target['name'], 'reason': 'Clipboard access requires a QEMU VM' if clipboard_only else 'SPICE file transfer requires a QEMU VM'})
+                feature = {'clipboard': 'Clipboard access', 'screenshot': 'Screenshot access'}.get(operation, 'SPICE file transfer')
+                result['skipped'].append({'name': target['name'], 'reason': f'{feature} requires a QEMU VM'})
                 continue
             normalized = _normalize_project_target(proj, target)
             vm = next(v for v in proj.vms if v.name == normalized['base_name'])
             config = (client.get_lxc_config if is_lxc else client.get_qemu_config)(node=target['node'], vmid=int(target['vmid'])) or {}
             if materials_only:
                 policy = config_materials(vm)
+            elif screenshot_only:
+                if read_accessforge_metadata(config.get('description'), default={}) is None:
+                    raise ValueError('Repair malformed AccessForge policy JSON in VM Notes before changing screenshot access')
+                policy = requested
             elif requested:
                 # Preserve the other direction from this VM's current policy, not template defaults.
                 if clipboard_only:
@@ -18758,6 +18777,8 @@ def _sync_accessforge_metadata(pid, materials_only=False, clipboard_only=False):
                 details = '; '.join(changes)
             elif materials_only:
                 details = 'Materials updated'
+            elif screenshot_only:
+                details = 'Screenshot enabled' if policy['screenshot'] else 'Screenshot disabled'
             else:
                 details = '; '.join(f"{direction.capitalize()} {'enabled' if policy['file_' + direction] else 'disabled'}"
                                     for direction in ('upload', 'download'))
@@ -18765,5 +18786,6 @@ def _sync_accessforge_metadata(pid, materials_only=False, clipboard_only=False):
         except Exception as exc:
             result['errors'].append({'name': target['name'], 'reason': str(exc)})
     _VM_CONFIG_CACHE.clear()
-    result['message'] = f"Updated {'clipboard access' if clipboard_only else 'materials' if materials_only else 'file transfer policy'} on {len(result['infos'])} VM(s)."
+    result_label = 'file transfer policy' if operation == 'file_transfer' else label
+    result['message'] = f"Updated {result_label} on {len(result['infos'])} VM(s)."
     return jsonify(result)

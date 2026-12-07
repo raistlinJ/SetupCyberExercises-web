@@ -24,6 +24,7 @@ ACTION_LABELS = {
     'guest_delete': 'Delete guest files', 'lxc_delete': 'Delete container files',
     'reset_ageing_cache': 'Reset bridge ageing cache',
     'file_transfer': 'Update VM transfer policy',
+    'screenshot': 'Update AccessForge screenshot access',
     'materials': 'Update VM materials',
 }
 
@@ -52,6 +53,8 @@ def request_label(method, url, body=None):
                 if len(flags) == 1:
                     direction, enabled = flags[0]
                     return f"{'Enable' if enabled else 'Disable'} VM {direction}"
+            if tail[2] == 'screenshot' and isinstance(body, dict) and isinstance(body.get('screenshot'), bool):
+                return 'Enable Screenshot' if body['screenshot'] else 'Disable Screenshot'
             return ACTION_LABELS.get(tail[2], 'Run VM action')
         if tail[:2] == ['instances', 'refresh']:
             return 'Refresh VM inventory'

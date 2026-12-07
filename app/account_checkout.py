@@ -24,6 +24,7 @@ class AccessForgeError(Exception):
 
 
 SIGN_IN_LOOKUP_PATH = '/api/admin/sign-ins/latest'
+CLIPBOARD_USAGE_PATH = '/api/admin/clipboard/usage'
 
 
 CHECKOUT_POLICY_DEFAULTS = {
@@ -315,7 +316,7 @@ def verify_cluster(result, expected_host, expected_port):
     raise AccessForgeError('AccessForge is configured for a different Proxmox address. Use the same cluster address in both connections.', 409)
 
 
-def sign_in_destination(pid, host, port):
+def accessforge_destination(pid, host, port):
     store = ConnectionStore()
     owner = _owner()
     row = store.get(owner, pid)
@@ -342,19 +343,19 @@ def sign_in_destination(pid, host, port):
                 continue
     if len(destinations) == 1:
         return next(iter(destinations.items()))
-    raise AccessForgeError('Set the AccessForge URL in the project’s Connection Parameters to find its sign-in server.',
+    raise AccessForgeError('Set the AccessForge URL in the project’s Connection Parameters.',
                            409, code='accessforge_url_required')
 
 
-def sign_in_connection(pid, host, port, proxmox_client):
-    url, verify_ssl = sign_in_destination(pid, host, port)
+def accessforge_proxmox_connection(pid, host, port, proxmox_client, purpose):
+    url, verify_ssl = accessforge_destination(pid, host, port)
     try:
         headers = proxmox_client.accessforge_sign_in_headers()
     except (requests.RequestException, ValueError, RuntimeError):
-        raise AccessForgeError('Could not use the Proxmox credentials for sign-in status. Sign in to Proxmox again.',
+        raise AccessForgeError(f'Could not use the Proxmox credentials for {purpose}. Sign in to Proxmox again.',
                                409, code='proxmox_login_required') from None
     if not headers:
-        raise AccessForgeError('Sign in to Proxmox in VM Manager to load AccessForge sign-in status.',
+        raise AccessForgeError(f'Sign in to Proxmox in VM Manager to load AccessForge {purpose}.',
                                409, code='proxmox_login_required')
     return {'url': url, 'verify_ssl': verify_ssl, 'proxmox_headers': headers}
 
@@ -369,7 +370,7 @@ def latest_accessforge_sign_ins(pid, usernames, host, port, proxmox_client):
         user = current_app.current_user()
         if not user or 'admin' not in {str(role).lower() for role in user.get('roles', [])}:
             return snapshot
-    config = sign_in_connection(pid, host, port, proxmox_client)
+    config = accessforge_proxmox_connection(pid, host, port, proxmox_client, 'sign-in status')
     active = set()
     for offset in range(0, len(usernames), 5000):
         batch = usernames[offset:offset + 5000]
@@ -428,6 +429,8 @@ def remote(connection,method,path,data=None):
         raise AccessForgeError('Update AccessForge to manage checkout email settings.', 501)
     if path == SIGN_IN_LOOKUP_PATH and response.status_code == 404:
         raise AccessForgeError('The running AccessForge server does not have the sign-in API. Update AccessForge and restart its application container.', 501)
+    if path == CLIPBOARD_USAGE_PATH and method == 'POST' and response.status_code in (404, 405):
+        raise AccessForgeError('Update AccessForge to load clipboard usage with your Proxmox login or API token.', 501)
     if response.status_code in (401,403):
         try:
             rejected=response.json()
@@ -449,6 +452,7 @@ def remote(connection,method,path,data=None):
             'Sign in with an administrator account.':'AccessForge did not receive administrator credentials. Save the connection again; if it persists, check that the reverse proxy forwards the Authorization header.',
             'The Proxmox credentials used for Refresh were rejected by AccessForge’s cluster.':'AccessForge’s cluster rejected the Proxmox credentials used for Refresh. Check that both connections target the same cluster.',
             'The Proxmox credentials used for Refresh need Sys.Modify on / to view sign-in status.':'The Proxmox credentials used for Refresh need Sys.Modify on / to view AccessForge sign-in status.',
+            'The Proxmox credentials used for Refresh need Sys.Modify on / to view clipboard usage.':'The Proxmox credentials used for Refresh need Sys.Modify on / to view AccessForge clipboard usage.',
         }
         fallback=('AccessForge rejected administrator authentication. Check the Proxmox username, password, and configured cluster; usernames without a realm use @pam.'
                   if response.status_code==401 else 'AccessForge denied checkout administration. Check that the Proxmox account has Sys.Modify on / in the configured cluster.')
@@ -554,11 +558,37 @@ def register_accessforge_plugin(app):
         vmids=data.get('vmids')
         if not isinstance(vmids,list) or not vmids or len(vmids)>500 or any(type(value) is not int or value<=0 for value in vmids):
             raise AccessForgeError('Provide 1 to 500 VM IDs.')
-        _,_,config=connection(pid)
-        result=remote(config,'GET','/api/admin/clipboard/usage?vmids='+','.join(map(str,dict.fromkeys(vmids))))
+        username, password = data.get('username'), data.get('password')
+        if (username is not None or password is not None) and (not isinstance(username, str) or not 1 <= len(username) <= 128
+                                                              or not isinstance(password, str) or not 1 <= len(password) <= 1024):
+            raise AccessForgeError('Provide the Proxmox username and password used in VM Manager.')
         expected=urlsplit(selected.proxmox_url or '')
+        host = (expected.hostname or '').lower().rstrip('.')
         port=int(getattr(selected,'proxmox_api_port',None) or expected.port or 8006)
-        verify_cluster(result, (expected.hostname or '').lower().rstrip('.'), port)
+        address = f'[{host}]' if ':' in host else host
+        proxmox = ProxmoxClient(base_url=f'{expected.scheme or "https"}://{address}:{port}',
+                               token=None if username else selected.proxmox_api_token or None,
+                               username=username, password=password, verify=selected.proxmox_verify_ssl)
+        vmids = list(dict.fromkeys(vmids))
+        try:
+            config = accessforge_proxmox_connection(pid, host, port, proxmox, 'clipboard usage')
+            result = remote(config, 'POST', CLIPBOARD_USAGE_PATH, {'vmids': vmids, 'cluster': {'host': host, 'port': port}})
+        except AccessForgeError as exc:
+            if exc.status != 501 and exc.code != 'proxmox_login_required':
+                raise
+            # Keep existing installations working with older AccessForge servers.
+            try:
+                _, _, config = connection(pid)
+            except AccessForgeError:
+                if exc.status != 501 or not username or not password:
+                    raise exc from None
+                url, verify_ssl = accessforge_destination(pid, host, port)
+                config = {'url': url, 'verify_ssl': verify_ssl,
+                          'username': username, 'password': password}
+            result = remote(config, 'GET', CLIPBOARD_USAGE_PATH + '?vmids=' + ','.join(map(str, vmids)))
+        finally:
+            proxmox.close()
+        verify_cluster(result, host, port)
         return jsonify(usage=result.get('usage') or {})
 
     @bp.route('/api/projects/<pid>/accessforge/sign-ins/latest', methods=['GET', 'POST'])

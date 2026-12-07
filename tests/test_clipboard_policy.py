@@ -27,6 +27,34 @@ class ClipboardApiTests(TestCase):
     tearDown = transfer_tests.TransferPolicyTests.tearDown
     update_vm = transfer_tests.TransferPolicyTests.update_vm
 
+    def test_toggle_screenshot_preserves_metadata_and_skips_containers(self):
+        vm = {'index': 1, 'name': 'web-set-1', 'node': 'n', 'vmid': 101, 'type': 'qemu'}
+        container = {**vm, 'name': 'web-set-2', 'index': 2, 'vmid': 102, 'type': 'lxc'}
+        existing = {'clipboard_from_vm': False, 'file_download': True, 'materials': []}
+        upstream = Mock()
+        upstream.get_qemu_config.return_value = {'digest': 'abc', 'description': 'Notes\n'+json.dumps({'AccessForge': existing})}
+        route = '/api/projects/p/instances/actions/screenshot'
+        with patch.object(api, 'ProxmoxClient', return_value=upstream), patch.object(api, '_resolve_targets_to_vm_info', side_effect=lambda *_: ([vm, container], [], [])):
+            for enabled in (False, True):
+                result = self.client.post(route, json={'targets': [vm, container], 'screenshot': enabled})
+                assert result.status_code == 200 and not result.json['errors']
+                assert [item['vmid'] for item in result.json['infos']] == [101]
+                assert [item['name'] for item in result.json['skipped']] == [container['name']]
+                options = upstream.set_qemu_options.call_args.kwargs['options']
+                assert options['digest'] == 'abc'
+                assert options['description'].startswith('Notes\n')
+                assert read_accessforge_metadata(options['description']) == {**existing, 'screenshot': enabled}
+                upstream.get_qemu_config.return_value = options
+        upstream.set_lxc_options.assert_not_called()
+
+    def test_screenshot_settings_require_admin_and_boolean_flag(self):
+        route = '/api/projects/p/instances/actions/screenshot'
+        for invalid in ({}, {'screenshot': 1}, {'screenshot': 'false'}):
+            assert self.client.post(route, json=invalid).json['error'] == 'screenshot must be a boolean'
+        self.app.config['AUTH_ENABLE'] = True
+        self.app.current_user = lambda: {'roles': ['user']}
+        assert self.client.post(route, json={'screenshot': False}).status_code == 403
+
     def test_clipboard_update_preserves_other_direction_files_materials_and_digest(self):
         target = {'index': 1, 'name': 'web-set-1', 'node': 'n', 'vmid': 101, 'type': 'qemu'}
         existing = {'file_upload': True, 'clipboard_from_vm': False, 'clipboard_from_vm_limit': 300,

@@ -89,8 +89,7 @@ test('An empty preview cannot show a blank editor or queue a restart', async () 
   assert.match(p.statuses.at(-1).message, /Could not open proxy settings/);
 });
 
-test('Reopening proxy settings can recall a previous policy and waits for Apply', async () => {
-  const {context, prompt, policy} = page([{pid: 'p1', index: 1, name: 'proxy-t1'}]);
+function proxyDialog(context, policy) {
   const panel = new EventTarget();
   const apply = {};
   const form = {querySelector: () => apply};
@@ -98,8 +97,8 @@ test('Reopening proxy settings can recall a previous policy and waits for Apply'
   const classList = {add() {}, remove() {}, toggle() {}};
   const makeRow = () => {
     const fields = Object.keys(policy).map(name => ({name, value: ''}));
-    const select = {value: '', options: [], add(option) { this.options.push(option); }};
-    const elements = new Map([['[data-proxy-history]', select]]);
+    const select = () => ({value: '', options: [], add(option) { this.options.push(option); }});
+    const elements = new Map([['[data-proxy-history]', select()], ['[data-proxy-settings-from]', select()]]);
     return {fields, querySelectorAll: () => fields, querySelector(selector) {
       if (!elements.has(selector)) elements.set(selector, {classList});
       return elements.get(selector);
@@ -117,6 +116,12 @@ test('Reopening proxy settings can recall a previous policy and waits for Apply'
     panel.dispatchEvent(new Event('hidden.bs.modal'));
   };
   context.bootstrap = {Modal: {getOrCreateInstance: () => ({show() {}, hide})}};
+  return {host, form, apply};
+}
+
+test('Reopening proxy settings can recall a previous policy and waits for Apply', async () => {
+  const {context, prompt, policy} = page([{pid: 'p1', index: 1, name: 'proxy-t1'}]);
+  const {host, form, apply} = proxyDialog(context, policy);
   const row = {name: 'proxy-t1', index: 1, policy, defaults: policy};
   const groups = settings => new Map([['p1', {project: {name: 'Lab'}, settings: [settings]}]]);
   const first = prompt(groups({...row, has_previous: false}));
@@ -132,20 +137,46 @@ test('Reopening proxy settings can recall a previous policy and waits for Apply'
   const translations = host.rows[0].fields.find(field => field.name === 'translations');
   assert.equal(translations.value, saved.translations[0]);
   const previous = host.rows[0].querySelector('[data-proxy-history]');
-  assert.match(previous.options[1].text, /203\.0\.113\.25:8003/);
-  previous.value = previous.options[1].value;
+  assert.match(previous.options[2].text, /203\.0\.113\.25:8003/);
+  previous.value = previous.options[2].value;
   previous.onchange();
   assert.equal(translations.value, older.translations[0]);
   assert.equal(host.rows[0].querySelector('[data-proxy-source]').textContent, 'Previous successful run');
   host.rows[0].querySelector('[data-proxy-defaults]').onclick();
   assert.equal(previous.value, '');
   assert.equal(translations.value, policy.translations[0]);
-  previous.value = previous.options[1].value;
+  previous.value = previous.options[2].value;
   previous.onchange();
   await form.onsubmit({preventDefault() {}, submitter: null});
   assert.equal(host.rows.length, 1);
   await form.onsubmit({preventDefault() {}, submitter: apply});
   assert.equal((await reopened).get('p1')[0].policy.translations[0], older.translations[0]);
+});
+
+test('one shared editor applies the same edited policy across selected instances and projects', async () => {
+  const {context, prompt, policy} = page([]);
+  const {host, form, apply} = proxyDialog(context, policy);
+  const settings = (index, name, defaults = policy) => ({index, name, defaults, policy: defaults});
+  const other = {...policy, internal_sources: ['10.3.0.1/32']};
+  const dialog = prompt(new Map([
+    ['p1', {project: {name: 'Lab A'}, settings: [settings(1, 'gw1'), settings(2, 'gw2')]}],
+    ['p2', {project: {name: 'Lab B'}, settings: [settings(1, 'gw1', other)]}],
+  ]));
+  assert.equal(host.rows.length, 1);
+  const row = host.rows[0], picker = row.querySelector('[data-proxy-settings-from]');
+  assert.equal(row.querySelector('[data-proxy-name]').textContent, '3 selected proxy VMs');
+  assert.equal(picker.options[2].text, 'Lab B / gw1');
+  picker.value = '2'; picker.onchange();
+  const sources = row.fields.find(field => field.name === 'internal_sources');
+  assert.equal(sources.value, '10.3.0.1/32');
+  sources.value = '10.4.0.1/32';
+  await form.onsubmit({preventDefault() {}, submitter: apply});
+  const result = await dialog;
+  assert.deepEqual([...result.get('p1')].map(t => t.index), [1, 2]);
+  assert.equal(result.get('p2')[0].name, 'gw1');
+  for (const targets of result.values()) for (const target of targets) {
+    assert.deepEqual([...target.policy.internal_sources], ['10.4.0.1/32']);
+  }
 });
 
 test('VM Manager shows the guest error from a failed queue job and counts only successful restarts', async () => {

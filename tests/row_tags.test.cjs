@@ -111,6 +111,7 @@ test('failed saves retain the confirmed assignments and can be retried', async (
 for (const multi of [false, true]) {
   test(`VM ${multi ? 'merged' : 'single'} renderer filters tagged rows without changing selection`, async () => {
     const {run, elements} = harness();
+    run(read('login_time'));
     run(read('vm_clipboard'));
     run(read('vm_manager'));
     await run(`(async () => {
@@ -125,6 +126,8 @@ for (const multi of [false, true]) {
       ]);` : 'renderVmTable(PROJ);'}
     })()`);
     const html = elements.get('vm-table').innerHTML;
+    assert.match(html, /id="vm-sign-in-sort"/);
+    assert.match(html, /TemplateName\/ID/);
     assert.match(html, /web-2/);
     assert.doesNotMatch(html, /web-1|Second/);
     assert.match(html, /row-tag-green/);
@@ -258,6 +261,7 @@ for (const multi of [false,true]) {
   test(`VM ${multi?'merged':'single'} checkout icons sync without changing selection or VM inventory`,async()=>{
     const {context,run,elements}=harness();
     context.document.documentElement={dataset:{accessforgePlugin:'on'}};
+    run(read('login_time'));
     run(read('checkout_state'));run(read('vm_clipboard'));run(read('vm_manager'));
     run(`PROJ={id:'one',name:'First',instances:2,tag:'-',vms:[{name:'web'}],credentials:[{username:'alice'},{username:'bob'}],checkout:{accounts:{alice:{eligible:true},bob:{eligible:false}}}};
       ALL_PROJECTS=[PROJ];SELECTED_PIDS=${multi?"['one','two']":"['one']"};

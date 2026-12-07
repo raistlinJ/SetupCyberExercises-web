@@ -15,13 +15,13 @@ order. Apply the saved order to existing VMs through
 Edit the policy in Configuration to allow direct destinations, translate student
 endpoints, or grant full IPv4 access for specified internal source IPs/CIDRs.
 Then select the gateway VM rows and choose **VM Manager → State & Network →
-Configure and Restart Proxy** to review and apply the policy for each selected
-VM. The dialog starts with that VM's last successfully applied policy or the
-Configuration defaults. **Select previous run config** recalls one of the ten
+Configure and Restart Proxy** to review one policy for all selected VMs. The
+editor starts with the first VM’s last successful policy or Configuration
+defaults. **Load settings from** lets you choose another selected VM as the source. **Select previous run config** recalls one of the ten
 most recent unique successful policies for that VM. Enter translations as
 `CLIENT_IP:CLIENT_PORT:BACKEND_IP_OR_HOST:BACKEND_PORT`,
 with one client port and one backend port. Existing four-field ranges are
-resolved in the dialog using the original instance-based rotation. Select
+resolved using the source VM’s instance index. The displayed ports apply to all selected VMs. Select
 **Apply and Restart** to send the bundled setup script to the selected VMs. Each
 proxy guest needs the configured XML, Python 3, and `core-cli`. Use **View
 results** in VM Manager to inspect the guest output. The manual wrapper below

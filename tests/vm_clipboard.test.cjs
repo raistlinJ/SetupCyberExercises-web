@@ -41,7 +41,8 @@ test('usage column distinguishes exhausted, unlimited, stale-reset and unavailab
   let html=ctx.vmClipboardCell(ctx.row,{});
   assert.match(html,/10 \/ 10/);
   assert.match(html,/0 characters remaining/);
-  assert.match(html,/25 \/ ∞<\/div>/);
+  assert.match(html,/<\/i>∞<\/div>/);
+  assert.doesNotMatch(html,/25 \/ ∞/);
   assert.match(html,/bi-box-arrow-in-right/);
   assert.match(html,/bi-box-arrow-left/);
   ctx.row.detail.clipboard_policy.to_vm.reset='new-reset';
@@ -49,14 +50,93 @@ test('usage column distinguishes exhausted, unlimited, stale-reset and unavailab
   html=ctx.vmClipboardCell(ctx.row,{});
   assert.match(html,/bi-question-circle[^>]*aria-label="Usage unavailable"><\/i> \/ 10/);
   assert.match(html,/<\/i>∞<\/div>/);
+  vm.runInContext("VM_CLIPBOARD_USAGE.set('one',{error:'Update AccessForge to load clipboard usage.'})",ctx);
+  html=ctx.vmClipboardCell(ctx.row,{});
+  assert.match(html,/Unavailable<\/span> \/ 10/);
+  assert.match(html,/<\/i>∞<\/div>/);
+  assert.doesNotMatch(html,/Unavailable<\/span> \/ ∞/);
+  assert.match(html,/Update AccessForge to load clipboard usage/);
   assert.equal(ctx.vmClipboardCell({detail:{type:'lxc'}},{}),'<span class="text-muted">n/a</span>');
+});
+
+test('clipboard usage uses the selected project’s Proxmox login', async () => {
+  const ctx = context();
+  ctx.hydrateProxCredsFromPersisted = async pid => {
+    assert.equal(pid, 'one');
+    return {username: 'admin@pam', password: 'example'};
+  };
+  ctx.fetch = async (url, request) => {
+    assert.equal(url, '/api/projects/one/accessforge/clipboard/usage');
+    assert.deepEqual(JSON.parse(request.body), {vmids: [101], username: 'admin@pam', password: 'example'});
+    assert.equal(request.headers['X-AccessForge-Connection'], undefined);
+    return {ok: true, json: async () => ({usage: {'101': {to_vm: {used: 20}}}})};
+  };
+  await ctx.vmLoadClipboardUsage({id: 'one'}, [{vm_details: [{vmid: 101, type: 'qemu'}, {vmid: 102, type: 'lxc'}]}]);
+  assert.equal(vm.runInContext("VM_CLIPBOARD_USAGE.get('one').usage['101'].to_vm.used", ctx), 20);
+});
+
+test('clipboard usage loads from saved inventory and refreshes independently of VM inventory', async () => {
+  const ctx = context();
+  let requests = 0;
+  let renders = 0;
+  ctx.document = {hidden: false};
+  ctx.vmRenderCurrentTable = () => { renders++; };
+  ctx.fetch = async () => ({ok: true, json: async () => ({usage: {'101': {to_vm: {used: ++requests}}}})});
+  vm.runInContext("var VM_COLS = {clipboard: true}; var PROJ = {id: 'one', instance_statuses: [{vm_details: [{vmid: 101, type: 'qemu'}]}]};", ctx);
+  await ctx.vmRefreshVisibleClipboardUsage();
+  assert.equal(requests, 1);
+  assert.equal(renders, 1);
+  await ctx.vmRefreshVisibleClipboardUsage();
+  assert.equal(requests, 1);
+  await ctx.vmRefreshVisibleClipboardUsage(true);
+  assert.equal(requests, 2);
+  assert.equal(renders, 2);
+  assert.equal(vm.runInContext("VM_CLIPBOARD_USAGE.get('one').usage['101'].to_vm.used", ctx), 2);
+});
+
+test('clipboard polling uses displayed multi-project rows when project inventories are stale', async () => {
+  const ctx = context();
+  const queried = [];
+  ctx.document = {hidden: false};
+  ctx.vmIsMulti = () => true;
+  ctx.vmRenderCurrentTable = () => {};
+  ctx.window.__MERGED_ROWS__ = [
+    {pid: 'one', detail: {vmid: 101, type: 'qemu'}},
+    {pid: 'two', detail: {vmid: 202, type: 'qemu'}},
+  ];
+  ctx.fetch = async (url, request) => {
+    queried.push([url, JSON.parse(request.body).vmids]);
+    return {ok: true, json: async () => ({usage: {}})};
+  };
+  vm.runInContext("var VM_COLS = {clipboard: true}; var PROJ = null;", ctx);
+  await ctx.vmRefreshVisibleClipboardUsage();
+  assert.deepEqual(queried, [
+    ['/api/projects/one/accessforge/clipboard/usage', [101]],
+    ['/api/projects/two/accessforge/clipboard/usage', [202]],
+  ]);
+});
+
+test('screenshot actions queue the correct policy for every selected project', () => {
+  const ctx = context();
+  ctx.deriveBaseVmName = () => 'web';
+  const targets = [{index: 2, name: 'web-lab-2'}];
+  const projects = ['one', 'two'].map(id => ({project: {id}, targets, auth: {username: 'admin@pam'}}));
+  for (const [action, enabled] of [['screenshot_enable', true], ['screenshot_disable', false]]) {
+    const steps = ctx.buildServerVmSteps(action, {}, projects);
+    assert.equal(steps.length, 2);
+    steps.forEach((step, i) => {
+      assert.equal(step.url, `/api/projects/${projects[i].project.id}/instances/actions/screenshot`);
+      assert.equal(step.body.screenshot, enabled);
+      assert.equal(step.body.targets[0].name, targets[0].name);
+    });
+  }
 });
 
 test('Clipboard Access menu opens the two configuration dialogs and both table modes include usage', () => {
   const html=fs.readFileSync('app/static/vm_manager.html','utf8');
   const manager=fs.readFileSync('app/static/js/vm_manager.js','utf8');
   const menu=html.slice(html.indexOf('id="act-clipboard"'),html.indexOf('<!-- Users & Access group -->'));
-  for(const action of ['file_transfer_update', 'clipboard_update', 'clipboard_reset']) assert.ok(menu.includes(action));
+  for(const action of ['file_transfer_update', 'clipboard_update', 'clipboard_reset', 'screenshot_enable', 'screenshot_disable']) assert.ok(menu.includes(action));
   assert.doesNotMatch(menu, /file_(upload|download)_(enable|disable)/);
   assert.equal((manager.match(/<th>Clipboard<\/th>/g)||[]).length,2);
   assert.equal((manager.match(/vmClipboardCell\(r,/g)||[]).length,2);

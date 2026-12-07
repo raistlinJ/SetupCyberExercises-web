@@ -32,8 +32,8 @@ DeployForge focuses on fast project setup with an opinionated UI. The sections b
   selected Linux QEMU VMs and LXC containers. Students upload to their assigned
   VMs in the AccessForge SPICE console when enabled by the console policy.
   See [guest file transfers](../README.md#guest-file-transfers).
-- **State & Network → Configure and Restart Proxy** reviews each selected CORE
-  gateway policy before applying it. Each gateway can recall its last ten unique
+- **State & Network → Configure and Restart Proxy** opens one policy editor for all selected CORE
+  gateways. Each gateway can recall its last ten unique
   successful policies. See the [CORE proxy guide](../scenarioforge-ctfd-grain-config/README.md).
 
 ## Using the UI
