@@ -6149,7 +6149,7 @@ def instances_apply_scenario(pid: str):
         else:
             new_desc = json_notes
             
-        new_desc = write_policy(new_desc, {**config_policy(cfg), **config_materials(cfg)})
+        new_desc = write_policy(new_desc, config_materials(cfg))
         if is_lxc:
             client.set_lxc_options(node=node, vmid=int(vmid), options={'description': new_desc})
         else:
@@ -16336,6 +16336,8 @@ def _ssh_run_stream(
     out_prefix: str = "[SSH][OUT]",
     err_prefix: str = "[SSH][ERR]",
     on_stdout_line=None,
+    check_exit: bool = False,
+    return_exit_status: bool = False,
 ):
     """Run a remote command and stream output lines to an emitter.
 
@@ -16401,7 +16403,28 @@ def _ssh_run_stream(
                 se_acc.append(ln)
     except Exception:
         pass
-    return ("\n".join(so_acc), "\n".join(se_acc))
+    exit_code = None
+    if check_exit or return_exit_status:
+        channel = getattr(out, 'channel', None)
+        if channel is not None:
+            exit_code = channel.recv_exit_status()
+            if check_exit and exit_code != 0:
+                detail = se_acc[-1] if se_acc else (so_acc[-1] if so_acc else '')
+                raise RuntimeError(f'Remote command exited {exit_code}: {detail}')
+    result = ("\n".join(so_acc), "\n".join(se_acc))
+    return (*result, exit_code) if return_exit_status else result
+
+
+def _vzdump_notification_only_error(output: str, vmid: int) -> bool:
+    """Proxmox may report a successful backup and then fail to send its email."""
+    if not re.search(rf'(?im)^INFO:\s+Finished Backup of VM {int(vmid)}\b', output):
+        return False
+    if not re.search(r'(?im)^INFO:\s+Backup job finished successfully\b', output):
+        return False
+    errors = [line for line in output.splitlines()
+              if re.search(r'(?i)\bERROR:|Backup of VM \d+ failed', line)]
+    return bool(errors) and all(re.search(r'(?i)\bERROR:\s+could not notify via target\b', line)
+                                for line in errors)
 
 
 def _job_record(pid: str, job_id: str):
@@ -16428,6 +16451,45 @@ def _job_record(pid: str, job_id: str):
     return rec
 
 
+_BACKUP_SUFFIXES = ('.vma.zst', '.vma.gz', '.vma.lzo', '.tar.zst', '.tar.gz', '.tar.lzo')
+
+
+def _audit_export_zip(path, vm_names=(), expected_entries=(), *, check_crc=False):
+    """Check the ZIP index and require a disk archive for every selected VM."""
+    with zipfile.ZipFile(path) as archive:
+        members = {info.filename: info for info in archive.infolist() if not info.is_dir()}
+        missing_files = [name for name, size in expected_entries
+                         if name not in members or members[name].file_size != size]
+        missing_vms = [name for name in vm_names if not any(
+            member.startswith(f'backups/{name}/') and member.lower().endswith(_BACKUP_SUFFIXES)
+            and info.file_size > 0 for member, info in members.items())]
+        if check_crc:
+            damaged = archive.testzip()
+            if damaged and damaged not in missing_files:
+                missing_files.append(damaged)
+    return {'missing_vms': missing_vms, 'missing_files': missing_files}
+
+
+def _retry_export_staging(source_zip, staging, skip_vms=()):
+    """Recover backed up files missing from the original staging directory."""
+    os.makedirs(staging, exist_ok=True)
+    with zipfile.ZipFile(source_zip) as archive:
+        for info in archive.infolist():
+            name = info.filename
+            if not name.startswith('backups/') or info.is_dir():
+                continue
+            if name.split('/')[1] in skip_vms:
+                continue
+            target = os.path.realpath(os.path.join(staging, name))
+            if not target.startswith(os.path.realpath(staging) + os.sep):
+                raise ValueError('Unsafe backup path in export ZIP')
+            if os.path.isfile(target) and os.path.getsize(target) == info.file_size:
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with archive.open(info) as source, open(target, 'wb') as dest:
+                shutil.copyfileobj(source, dest, 1024 * 1024)
+
+
 @api_bp.route("/projects/<pid>/export/start", methods=["POST"])
 @_secure_route()
 def export_project_start(pid: str):
@@ -16443,10 +16505,43 @@ def export_project_start(pid: str):
     include_vms = bool(data.get("includeVms", True))
     include_notify_audio = bool(data.get("includeNotifyAudio", True))
     include_materials = bool(data.get("includeMaterials", True))
+    retry_export_id = str(data.get('retryExportId') or '').strip()
+    retry_record = None
+    retry_missing_vms = []
+    if retry_export_id:
+        retry_record = next((e for e in (getattr(proj, 'exports', []) or [])
+                             if str(e.get('id')) == retry_export_id), None)
+        if not retry_record:
+            return jsonify({'error': 'Export to retry was not found'}), 404
+        source_zip = retry_record.get('local_path') or ''
+        if not os.path.isfile(source_zip):
+            return jsonify({'error': 'Original export ZIP is missing'}), 404
+        try:
+            audit = _audit_export_zip(source_zip,
+                [v.name for v in (proj.vms or [])] if retry_record.get('include_vms') else [])
+        except (OSError, zipfile.BadZipFile) as exc:
+            return jsonify({'error': f'Cannot read original export ZIP: {exc}'}), 400
+        retry_missing_vms = list(dict.fromkeys([*audit['missing_vms'], *(retry_record.get('missing_vms') or [])]))
+        retry_missing_files = list(dict.fromkeys([*audit['missing_files'], *(retry_record.get('missing_files') or [])]))
+        vm_names = {v.name for v in (proj.vms or [])}
+        for filename in retry_missing_files:
+            parts = str(filename).split('/')
+            if len(parts) >= 3 and parts[0] == 'backups' and parts[1] in vm_names:
+                if parts[1] not in retry_missing_vms:
+                    retry_missing_vms.append(parts[1])
+        if not retry_missing_vms and not retry_missing_files:
+            return jsonify({'error': 'This export already contains all expected files'}), 400
+        include_creds = bool(retry_record.get('include_creds', True))
+        include_vms = bool(retry_record.get('include_vms'))
+        include_notify_audio = bool(retry_record.get('include_notify_audio', True))
+        include_materials = bool(retry_record.get('include_materials', True))
     username = (data.get("username") or "").strip()
     password = (data.get("password") or "").strip()
     if include_vms and (not username or not password):
         return jsonify({"error": "Missing Proxmox credentials"}), 400
+    active = _ACTIVE_JOBS.get(_job_key(pid))
+    if active and active.get('action') == 'export' and active.get('status') not in {'completed', 'incomplete', 'error', 'cancelled'}:
+        return jsonify({'error': 'An export is already running for this project'}), 409
 
     base_url = (data.get('baseUrl') or getattr(proj, 'proxmox_url', '') or '').strip()
     api_port = data.get('apiPort')
@@ -16608,6 +16703,7 @@ def export_project_start(pid: str):
     job_id = uuid.uuid4().hex
     rec = _job_record(pid, job_id)
     rec['status'] = 'queued'
+    rec['retry_export_id'] = retry_export_id
 
     app_obj = current_app._get_current_object()
 
@@ -16626,8 +16722,8 @@ def export_project_start(pid: str):
                 except Exception:
                     pass
             progress = ArchiveProgress(_ACTIVE_JOBS[key],
-                ['connect', 'backup', 'download', 'cleanup', 'zip', 'save'] if include_vms
-                else ['prepare', 'zip', 'save'])
+                ['connect', 'backup', 'download', 'cleanup', 'zip', 'verify', 'save'] if include_vms
+                else ['prepare', 'zip', 'verify', 'save'])
 
             def package(local_base=None):
                 zip_step = 4 if include_vms else 1
@@ -16645,22 +16741,55 @@ def export_project_start(pid: str):
                 _ACTIVE_JOBS[key]['status'] = 'packaging'
                 entries.pack(local_zip, progress, zip_step)
                 _ACTIVE_JOBS[key]['archive_bytes'] = os.path.getsize(local_zip)
+                progress.stage(zip_step + 1, 'Verifying export archive')
+                expected = [(name, size) for name, _data, _path, size in entries.entries]
+                audit = _audit_export_zip(local_zip,
+                    [v.name for v in (getattr(proj, 'vms', []) or [])] if include_vms else [],
+                    expected, check_crc=True)
+                if include_vms:
+                    for vmrec in _ACTIVE_JOBS[key].get('per_vm', []):
+                        if vmrec.get('status') != 'done' and vmrec.get('name') not in audit['missing_vms']:
+                            audit['missing_vms'].append(vmrec['name'])
+                if include_materials:
+                    with zipfile.ZipFile(local_zip) as archive:
+                        members = set(archive.namelist())
+                    for stored_name in (getattr(proj, 'materials', []) or []):
+                        basename = os.path.basename(str(stored_name or ''))
+                        if not basename:
+                            continue
+                        material = f"materials/{proj.id}/{basename}"
+                        if material not in members and material not in audit['missing_files']:
+                            audit['missing_files'].append(material)
+                _ACTIVE_JOBS[key].update(audit)
+                for name in audit['missing_vms']:
+                    _emit(f'Missing VM backup: {name}')
+                for name in audit['missing_files']:
+                    _emit(f'Missing or damaged export file: {name}')
+                progress.update(fraction=1)
                 _ACTIVE_JOBS[key]['status'] = 'finalizing'
-                progress.stage(zip_step + 1, 'Saving export record', items=1)
+                progress.stage(zip_step + 2, 'Saving export record', items=1)
                 project = _store().get(pid)
                 if project:
                     export = {
                         'id': job_id,
                         'timestamp': datetime_module.datetime.now(datetime_module.timezone.utc).isoformat().replace('+00:00', 'Z'),
                         'include_creds': bool(include_creds), 'include_vms': bool(include_vms),
+                        'include_notify_audio': bool(include_notify_audio),
+                        'include_materials': bool(include_materials),
                         'local_path': local_zip, 'filename': os.path.basename(local_zip),
                         'size': os.path.getsize(local_zip),
+                        'missing_vms': audit['missing_vms'],
+                        'missing_files': audit['missing_files'],
                     }
                     project.exports = [export, *(getattr(project, 'exports', []) or [])]
                     _store().upsert(project)
                 _ACTIVE_JOBS[key]['download_path'] = local_zip
                 progress.update(item_completed=1)
-                progress.finish('Export complete; ZIP ready to download')
+                if audit['missing_vms'] or audit['missing_files']:
+                    _ACTIVE_JOBS[key].update(status='incomplete', progress=100,
+                        message='Export incomplete; retry missing files')
+                else:
+                    progress.finish('Export complete; ZIP ready to download')
 
             if not include_vms:
                 try:
@@ -16764,6 +16893,8 @@ def export_project_start(pid: str):
 
                 # Map VM names -> VMIDs if missing using `qm list`
                 vmlist = getattr(proj, 'vms', []) or []
+                if retry_export_id:
+                    vmlist = [v for v in vmlist if v.name in retry_missing_vms]
                 # Build name->vmid map from qm list
                 name_to_id = {}
                 try:
@@ -16847,18 +16978,32 @@ def export_project_start(pid: str):
                                                 message=f"Creating backup for {vm_name} ({vmrec['progress']:g}%)")
                             except Exception:
                                 pass
-                        stdout_text, stderr_text = _ssh_run_stream(
+                        stream_result = _ssh_run_stream(
                             c,
                             cmd,
                             sudo=use_sudo,
                             sudo_password=password,
                             emit=lambda m: _emit(f"[{vm_name}] {m}"),
                             on_stdout_line=on_line,
+                            return_exit_status=True,
                             cmd_prefix="[CMD]",
                         )
+                        stdout_text, stderr_text = stream_result[:2]
+                        exit_code = stream_result[2] if len(stream_result) > 2 else 0
                         readonly_line = _extract_readonly_signal(stdout_text, stderr_text)
                         if readonly_line:
                             raise RuntimeError(readonly_line)
+                        output = stdout_text + '\n' + stderr_text
+                        notification_only = _vzdump_notification_only_error(output, int(vmid))
+                        failure = re.search(r'(?im)^.*(?:ERROR:|Backup of VM \d+ failed).*$',
+                                            output)
+                        if failure and not notification_only:
+                            raise RuntimeError(failure.group(0).strip())
+                        if exit_code not in (None, 0) and not notification_only:
+                            detail = (stderr_text or stdout_text).splitlines()[-1:] or ['job errors']
+                            raise RuntimeError(f'Remote command exited {exit_code}: {detail[0]}')
+                        if notification_only:
+                            _emit(f"[{vm_name}] Backup finished; Proxmox notification failed after the archive was created")
 
                     success = False
                     last_error = None
@@ -16897,7 +17042,12 @@ def export_project_start(pid: str):
 
                 _ACTIVE_JOBS[key]['status'] = 'downloading'
                 progress.stage(2, 'Discovering backup files to download')
-                local_base = os.path.join(app_obj.config['DATA_DIR'], 'exports', f"{pid}_{job_id}")
+                local_base = os.path.join(app_obj.config['DATA_DIR'], 'exports',
+                                          f"{pid}_{retry_export_id or job_id}")
+                if retry_export_id:
+                    _retry_export_staging(retry_record['local_path'], local_base, retry_missing_vms)
+                    for vm_name in retry_missing_vms:
+                        shutil.rmtree(os.path.join(local_base, 'backups', vm_name), ignore_errors=True)
                 os.makedirs(local_base, exist_ok=True)
                 try:
                     _ACTIVE_JOBS[key]['local_base'] = local_base
@@ -16936,6 +17086,7 @@ def export_project_start(pid: str):
 
                     # Download with byte progress and a bounded SSH receive window.
                     downloaded_so_far = 0
+                    failed_downloads = []
                     last_emit_pct = -1
                     last_emit_t = time.time()
                     for file_index, (vm_name, fname, rpath, local_dir, fsize) in enumerate(to_download):
@@ -16983,14 +17134,23 @@ def export_project_start(pid: str):
                             raise
                         except Exception as e:
                             _emit(f"Failed to download {vm_name}/{fname}: {e}")
-                            raise
+                            failed_downloads.append(f'{vm_name}/{fname}')
+                            vmrec = next((item for item in _ACTIVE_JOBS[key]['per_vm']
+                                          if item['name'] == vm_name), None)
+                            if vmrec is not None:
+                                vmrec['status'] = 'error'
+                                vmrec['error'] = str(e)
+                            progress.update(item_completed=file_index + 1)
                     # Cleanup remote temporary export directory
                     try:
-                        _ACTIVE_JOBS[key]['status'] = 'cleanup'
-                        progress.stage(3, 'Removing temporary files from Proxmox')
-                        _emit(f"[CMD] rm -rf {base_remote}")
-                        _ssh_run_cmd(c, f"rm -rf {base_remote}", sudo=use_sudo, sudo_password=password)
-                        _emit('Remote temporary folders removed')
+                        if failed_downloads:
+                            _emit('Remote backups retained because some downloads failed')
+                        else:
+                            _ACTIVE_JOBS[key]['status'] = 'cleanup'
+                            progress.stage(3, 'Removing temporary files from Proxmox')
+                            _emit(f"[CMD] rm -rf {base_remote}")
+                            _ssh_run_cmd(c, f"rm -rf {base_remote}", sudo=use_sudo, sudo_password=password)
+                            _emit('Remote temporary folders removed')
                     except Exception as e:
                         _emit(f"Remote cleanup failed: {e}")
                 finally:
@@ -17041,6 +17201,8 @@ def export_project_status(pid: str):
         **{field: rec.get(field) for field in PROGRESS_FIELDS},
         'eta': rec.get('eta'),
         'per_vm': rec.get('per_vm', []),
+        'missing_vms': rec.get('missing_vms', []),
+        'missing_files': rec.get('missing_files', []),
         'log': rec.get('log', []),
         'downloadReady': bool(rec.get('download_path')),
         'downloadPath': rec.get('download_path', ''),
@@ -17430,8 +17592,12 @@ def list_exports(pid: str):
             rec['exists'] = bool(lp and os.path.isfile(lp))
             if rec['exists']:
                 rec['size'] = os.path.getsize(lp)
+                if rec.get('include_vms') and 'missing_vms' not in rec:
+                    audit = _audit_export_zip(lp, [v.name for v in (proj.vms or [])])
+                    rec.update(audit)
         except Exception:
             rec['exists'] = False
+        rec['incomplete'] = bool(rec.get('missing_vms') or rec.get('missing_files'))
         out.append(rec)
     return jsonify({"exports": out})
 

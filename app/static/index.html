@@ -722,6 +722,7 @@
             </div>
           </div>
           <div id="exp-status" class="small text-muted mb-2">Starting…</div>
+          <div id="exp-missing-summary" class="alert alert-warning d-none mb-2" role="alert" aria-live="polite"></div>
           <div id="exp-detail" class="small text-muted mb-2" role="status" aria-live="polite"></div>
           <div class="border rounded p-2" style="max-height: 260px; overflow:auto; background: #fafafa;">
             <pre id="exp-log" class="mb-0 small" style="white-space: pre-wrap; word-break: break-word;">Waiting…</pre>
@@ -730,12 +731,13 @@
         <div class="modal-footer d-flex justify-content-between align-items-center">
           <div class="text-muted small text-truncate me-2" id="exp-path-note"></div>
           <div class="d-flex gap-2">
+            <button id="exp-retry-missing" type="button" class="btn btn-warning d-none">Retry missing</button>
             <a id="exp-download-final" class="btn btn-primary disabled" role="button" aria-disabled="true" href="#"
               data-remote-disable="export"
               data-remote-tooltip="Export is disabled when app is running in remote mode.">Download ZIP</a>
             <button id="exp-open-folder" type="button" class="btn btn-outline-secondary" disabled
               data-remote-disable="export"
-              data-remote-tooltip="Export is disabled when app is running in remote mode.">Open Folder</button>
+              data-remote-tooltip="Export is disabled when app is running in remote mode.">View Exports</button>
             <button type="button" id="exp-close-btn" class="btn btn-secondary">Close</button>
           </div>
         </div>
@@ -1064,13 +1066,13 @@
   <!-- Settings modal injected via creds.js -->
   <script src="/static/js/creds.js"></script>
   <script src="/static/js/auth.js"></script>
-  <script src="/static/js/shell.js?v=20261111-project-chooser"></script>
+  <script src="/static/js/shell.js?v=20261207-export-result"></script>
   <script src="/static/js/server_queue.js?v=20261026-responsive-reads"></script>
   <script src="/static/js/server_workflows.js?v=20261019-rpg-session"></script>
   <script src="/static/js/queue_persistence.js?v=20260829a"></script>
   <script src="/static/js/checkout_state.js?v=20261126-checkout-state"></script>
   <script src="/static/js/config_integrations.js?v=20261106-direct-local-types"></script>
-  <script src="/static/js/app.js?v=20261202-clone-count-credentials"></script>
+  <script src="/static/js/app.js?v=20261207-export-result"></script>
   <script src="/static/js/vm_materials.js?v=20261104-material-categories"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script>

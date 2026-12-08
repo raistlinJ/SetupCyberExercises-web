@@ -7,6 +7,7 @@ SQLite arbitrates claims across WSGI processes. A worker drains accepted plans
 without browser polling; request/session data is captured before acknowledging.
 """
 import io
+import errno
 import base64
 import json
 import math
@@ -360,7 +361,7 @@ class ActionQueue:
                    | {'phase': rec.get('phase') or rec.get('status'),
                       'operation_step': rec.get('step'), 'operation_total_steps': rec.get('total_steps')})
             state = rec.get('status')
-            if state in {'completed', 'error', 'cancelled'}:
+            if state in {'completed', 'incomplete', 'error', 'cancelled'}:
                 if state == 'error':
                     detail = rec.get('error') or next((str(error) for error in reversed(rec.get('errors') or []) if error), '')
                     raise ValueError(f'Background operation failed: {detail}' if detail
@@ -571,6 +572,13 @@ def result_summary(row):
     status = row['status']
     if status not in {'completed', 'error', 'cancelled'}:
         return ''
+    if status == 'completed' and queue_label(row['label']) == 'Export project':
+        try:
+            progress = json.loads(row['progress_state'] or '{}')
+        except (TypeError, ValueError):
+            progress = {}
+        if str(progress.get('message') or '').startswith('Export incomplete'):
+            return 'Incomplete: Export project. View Exports to retry missing files.'
     outcome = {'completed': 'Completed', 'error': 'Failed', 'cancelled': 'Cancelled'}[status]
     summary = f"{outcome}: {queue_label(row['label']) or 'Action'}."
     if row['error']:
@@ -816,6 +824,15 @@ def init_action_queue(app):
                                    if k.lower() in {'content-type', 'accept'}}
             row = queue().submit(owner(), plan, list(request.files.items(multi=True)))
             return jsonify(public_record(row)), 202
+        except OSError as exc:
+            if exc.errno != errno.ENOSPC:
+                raise
+            app.logger.warning('Queue upload rejected: server storage is full')
+            return jsonify(error=(
+                'The SCE-web server ran out of disk space while receiving this upload. '
+                'This attempt was not queued. Check whether an earlier upload is still running '
+                'before retrying.'
+            )), 507
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             return jsonify(error=str(exc)), 400
 

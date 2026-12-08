@@ -58,6 +58,8 @@ class TransferPolicyTests(unittest.TestCase):
         self.assertIn('"User":"student"', written)
         self.assertEqual(written.count('"AccessForge"'), 1)
         self.assertFalse(config_policy(VMConfig(name='web', viewable_to_user=False, file_upload=True))['file_upload'])
+        self.assertEqual(config_policy(VMConfig(name='web', file_upload=True, file_download=True)),
+                         {'file_upload': False, 'file_download': False})
 
     def test_per_vm_action_preserves_other_direction_and_uses_digest(self):
         target = {'index': 1, 'name': 'web-set-1', 'node': 'node', 'vmid': 101, 'type': 'qemu'}

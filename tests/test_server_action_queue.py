@@ -1,4 +1,5 @@
 import io
+import errno
 import base64
 import zipfile
 import json
@@ -13,8 +14,31 @@ from pathlib import Path
 import pytest
 from flask import Flask, g, jsonify, request, session
 
-from app.action_queue import ActionQueue, init_action_queue, public_record
+from app.action_queue import ActionQueue, init_action_queue, public_record, result_summary
 from app.routes import api
+
+
+def test_incomplete_export_releases_queue_for_retry(harness):
+    app, client, *_ = harness
+    client.get('/api/queue')
+    queue = app.extensions['action_queue']
+    key = api._job_key('project')
+    api._ACTIVE_JOBS[key] = {'id': 'child', 'status': 'incomplete',
+                             'message': 'Export incomplete; retry missing files', 'progress': 100}
+    reports = []
+    try:
+        queue.wait_for_child({'url': '/api/projects/project/export/start'},
+                             {'job': 'child'}, 1, reports.append)
+    finally:
+        api._ACTIVE_JOBS.pop(key, None)
+    assert reports[-1]['message'] == 'Export incomplete; retry missing files'
+
+
+def test_incomplete_export_queue_summary_points_to_retry():
+    row = {'status': 'completed', 'label': 'Export project', 'error': '',
+           'result': b'{"job":"child"}', 'total_steps': 1,
+           'progress_state': '{"message":"Export incomplete; retry missing files"}'}
+    assert result_summary(row) == 'Incomplete: Export project. View Exports to retry missing files.'
 
 
 def test_queue_polls_reuse_summaries_without_reloading_large_results(harness, monkeypatch):
@@ -202,6 +226,19 @@ def harness(tmp_path):
 def enqueue(client, name, **extra):
     return client.post('/api/queue', json={'token': name, 'label': name,
         'steps': [{'method': 'POST', 'url': f'/api/work/{name}', 'body': {'captured': name}}], **extra})
+
+
+def test_queue_reports_full_disk_during_upload_submission(harness, monkeypatch):
+    _app, client, *_ = harness
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(ActionQueue, 'submit', no_space)
+    response = enqueue(client, 'disk-full')
+    assert response.status_code == 507
+    assert 'ran out of disk space' in response.get_json()['error']
+    assert 'not queued' in response.get_json()['error']
 
 
 def test_failed_pull_retains_archives_and_finishes_other_projects(harness):

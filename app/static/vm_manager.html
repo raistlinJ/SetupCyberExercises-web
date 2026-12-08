@@ -583,7 +583,15 @@
                 <label class="form-label" for="lxc-push-folder">Folder</label>
                 <span id="lxc-push-folder-warning" class="small text-warning-emphasis ms-1 d-none" role="img" tabindex="0" aria-label="Selected file changed">(!)</span>
                 <input id="lxc-push-folder" class="form-control" type="file" webkitdirectory directory multiple>
-                <div class="form-text">Select one folder. Its files and relative directory structure will be preserved.</div>
+                <div id="lxc-push-folder-drop" class="border rounded p-3 mt-2 text-center" role="region" aria-label="Drop folder for recursive upload">
+                  Drag one folder from Finder here to scan its files and subfolders recursively.
+                </div>
+                <div id="lxc-push-folder-count" class="form-text" role="status" aria-live="polite">No folder selected.</div>
+                <div id="lxc-push-flat-confirm-group" class="form-check mt-2 d-none">
+                  <input id="lxc-push-flat-confirm" class="form-check-input" type="checkbox">
+                  <label class="form-check-label" for="lxc-push-flat-confirm">This folder has no files in subfolders; push the listed files.</label>
+                </div>
+                <div class="form-text">Safari may omit subfolders from the folder picker above. Use the drop area when the count does not include nested files.</div>
               </div>
               <div class="mb-2">
                 <label class="form-label" for="lxc-push-destination">Destination directory in each guest</label>
@@ -753,13 +761,13 @@
   <!-- Settings modal injected via creds.js -->
   <script src="/static/js/creds.js?v=20251116b"></script>
   <script src="/static/js/auth.js?v=20251116b"></script>
-  <script src="/static/js/shell.js?v=20261111-project-chooser"></script>
+  <script src="/static/js/shell.js?v=20261207-export-result"></script>
   <script src="/static/js/server_queue.js?v=20261026-responsive-reads"></script>
   <script src="/static/js/server_workflows.js?v=20260907a"></script>
   <script src="/static/js/queue_persistence.js?v=20260829a"></script>
   <script src="/static/js/checkout_state.js?v=20261126-checkout-state"></script>
   <script src="/static/js/config_integrations.js?v=20261106-direct-local-types"></script>
-  <script src="/static/js/app.js?v=20261120-accessforge-sign-ins"></script>
+  <script src="/static/js/app.js?v=20261207-vm-transfer-controls"></script>
   <script src="/static/js/stored_command_core.js?v=20251116b"></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="/static/js/orchestration_access.js?v=20261107-neutral-wording"></script>
@@ -856,7 +864,7 @@
     </form></div>
   </div>
 <script src="/static/js/vm_clipboard.js?v=20261206-unlimited-display"></script>
-<script src="/static/js/vm_manager.js?v=20261203-sign-in-column"></script>
+<script src="/static/js/vm_manager.js?v=20261207-recursive-folder-drop"></script>
   <script src="/static/js/action_history.js?v=20261121-restore-push-source"></script>
   <script src="/static/js/server_vm_actions.js?v=20261203-screenshot-access"></script>
   <script src="/static/js/plugin_loader.js?v=20261107-neutral-wording"></script>

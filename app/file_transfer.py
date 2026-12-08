@@ -3,9 +3,8 @@ import json
 
 
 def config_policy(vm):
-    accessible = getattr(vm, "viewable_to_user", False) is True
-    return {"file_upload": accessible and getattr(vm, "file_upload", False) is True,
-            "file_download": accessible and getattr(vm, "file_download", False) is True}
+    """New VM transfer policy; live instance changes are managed in VM Manager."""
+    return {"file_upload": False, "file_download": False}
 
 
 def write_policy(description, policy):

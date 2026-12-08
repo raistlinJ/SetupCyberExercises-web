@@ -4271,6 +4271,91 @@ function wireLxcTransferModals() {
     document.getElementById('lxcPushModal')?.addEventListener('show.bs.modal', updateCsvPreview);
   }
   updateCsvUi();
+  const folderInput = document.getElementById('lxc-push-folder');
+  const folderDrop = document.getElementById('lxc-push-folder-drop');
+  const folderCount = document.getElementById('lxc-push-folder-count');
+  const flatConfirmGroup = document.getElementById('lxc-push-flat-confirm-group');
+  const flatConfirm = document.getElementById('lxc-push-flat-confirm');
+  let droppedFolder = null;
+  const showFolderCount = (selection) => {
+    if (flatConfirm) flatConfirm.checked = false;
+    const nested = selection?.relativePaths.filter(path => path.split('/').length > 2).length || 0;
+    flatConfirmGroup?.classList.toggle('d-none', !selection || nested > 0);
+    if (!folderCount) return;
+    if (!selection) {
+      folderCount.textContent = 'No folder selected.';
+      return;
+    }
+    folderCount.textContent = `${selection.files.length} file(s) selected, ${nested} in subfolders.`
+      + (!nested
+        ? ' If this folder has subfolders, the browser has not included their files. Try dragging the folder into the drop area.'
+        : '');
+  };
+  const selectedFolder = () => {
+    if (droppedFolder) return droppedFolder;
+    const files = Array.from(folderInput?.files || []);
+    return files.length ? {
+      source: 'picker', files,
+      relativePaths: files.map(file => String(file.webkitRelativePath || file.name || '')),
+    } : null;
+  };
+  if (folderInput && !folderInput._recursiveFolderBound) {
+    folderInput._recursiveFolderBound = true;
+    folderInput.addEventListener('change', () => {
+      droppedFolder = null;
+      showFolderCount(selectedFolder());
+    });
+  }
+  if (folderDrop && !folderDrop._recursiveFolderBound) {
+    folderDrop._recursiveFolderBound = true;
+    folderDrop.addEventListener('dragover', event => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    });
+    folderDrop.addEventListener('drop', async event => {
+      event.preventDefault();
+      // Read entries during the drop event; the browser clears DataTransfer later.
+      const entries = Array.from(event.dataTransfer?.items || [])
+        .filter(item => item.kind === 'file')
+        .map(item => item.webkitGetAsEntry?.() || item.getAsEntry?.())
+        .filter(Boolean);
+      droppedFolder = null;
+      if (folderInput) folderInput.value = '';
+      showFolderCount(null);
+      if (entries.length !== 1 || !entries[0].isDirectory) {
+        if (folderCount) folderCount.textContent = 'Drop exactly one folder from Finder.';
+        return;
+      }
+      if (folderCount) folderCount.textContent = 'Scanning folder and subfolders…';
+      try {
+        const files = [];
+        const relativePaths = [];
+        const visit = async (entry, path) => {
+          if (entry.isFile) {
+            const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+            files.push(file);
+            relativePaths.push(path);
+            return;
+          }
+          const reader = entry.createReader();
+          // readEntries may return only a batch, even when more children remain.
+          while (true) {
+            const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+            if (!batch.length) break;
+            for (const child of batch) await visit(child, `${path}/${child.name}`);
+          }
+        };
+        await visit(entries[0], entries[0].name);
+        droppedFolder = { source: 'drop', files, relativePaths };
+        showFolderCount(droppedFolder);
+        const error = document.getElementById('lxc-push-error');
+        if (error) { error.textContent = ''; error.classList.add?.('d-none'); }
+      } catch (scanError) {
+        if (folderCount) folderCount.textContent = `Could not scan the entire folder: ${scanError?.message || scanError}`;
+      }
+    });
+  }
+  showFolderCount(selectedFolder());
   const updatePushTypeUi = () => {
     const selectionType = document.querySelector('input[name="lxc-push-type"]:checked')?.value === 'folder' ? 'folder' : 'file';
     const filesGroup = document.getElementById('lxc-push-files-group');
@@ -4279,7 +4364,11 @@ function wireLxcTransferModals() {
     const folderInput = document.getElementById('lxc-push-folder');
     filesGroup?.classList.toggle('d-none', selectionType !== 'file');
     folderGroup?.classList.toggle('d-none', selectionType !== 'folder');
-    if (selectionType === 'file' && folderInput) folderInput.value = '';
+    if (selectionType === 'file') {
+      if (folderInput) folderInput.value = '';
+      droppedFolder = null;
+      showFolderCount(null);
+    }
     if (selectionType === 'folder' && filesInput) filesInput.value = '';
   };
   document.querySelectorAll('input[name="lxc-push-type"]').forEach(input => {
@@ -4317,8 +4406,9 @@ function wireLxcTransferModals() {
     pushButton.addEventListener('click', async () => {
       if (pushButton.disabled) return;
       const selectionType = document.querySelector('input[name="lxc-push-type"]:checked')?.value === 'folder' ? 'folder' : 'file';
+      const folderSelection = selectionType === 'folder' ? selectedFolder() : null;
       const files = selectionType === 'folder'
-        ? Array.from(document.getElementById('lxc-push-folder')?.files || [])
+        ? folderSelection?.files || []
         : Array.from(document.getElementById('lxc-push-files')?.files || []);
       const destination = String(document.getElementById('lxc-push-destination')?.value || '').trim();
       const ownerOnRemote = String(document.getElementById('lxc-push-owner')?.value || '').trim();
@@ -4326,6 +4416,11 @@ function wireLxcTransferModals() {
       const error = document.getElementById('lxc-push-error');
       const fail = (message) => { if (error) { error.textContent = message; error.classList.remove('d-none'); } };
       if (!csvMode?.checked && !files.length) return fail(selectionType === 'folder' ? 'Select a folder.' : 'Select at least one file.');
+      if (!csvMode?.checked && folderSelection
+        && !folderSelection.relativePaths.some(path => path.split('/').length > 2)
+        && !flatConfirm?.checked) {
+        return fail('The browser reported no files in subfolders. If this folder has subfolders, drag it into the drop area. Otherwise, confirm it has no nested files.');
+      }
       if (!csvMode?.checked && !destination.startsWith('/')) return fail('Enter an absolute destination directory.');
       if (ownerOnRemote && !/^[A-Za-z0-9_][A-Za-z0-9_.@-]*\$?$/.test(ownerOnRemote)) {
         return fail('Enter a remote username or numeric UID for the owner.');
@@ -4372,7 +4467,7 @@ function wireLxcTransferModals() {
         }
         return;
       }
-      const relativePaths = files.map(file => String(file.webkitRelativePath || file.name || ''));
+      const relativePaths = folderSelection?.relativePaths || files.map(file => String(file.name || ''));
       const groups = serializeGuestTransferGroups(groupSelectedGuestEntriesByProject());
       const guestCount = groups.reduce((total, group) => total + group.targets.length, 0);
       if (!guestCount) return fail('Select at least one existing LXC container or QEMU VM.');
@@ -4432,8 +4527,7 @@ function wireLxcTransferModals() {
           },
           onAccepted: async () => {
             await hideLxcSetupModal(modal);
-            pushButton.disabled = false;
-            pushButton.textContent = originalText;
+            window.shell?.showQueuePanel?.();
           },
         });
         if (payloadId && (queueResult?.status === 'canceled' || queueResult?.status === 'skipped')) {
@@ -9126,8 +9220,10 @@ function showActionSummary(actionName, resp) {
 
 
 function vmTransferPolicy(row, project) {
-  const config = project?.vms?.find(vm => vm.name === row.baseName) || {};
-  let policy = {file_upload: config.file_upload === true, file_download: config.file_download === true};
+  if (row.detail?.type === 'lxc' || row.type === 'lxc') {
+    return {file_upload: false, file_download: false};
+  }
+  let policy = {file_upload: false, file_download: false};
   if (row.detail?.file_transfer_policy) {
     policy = row.detail.file_transfer_policy;
   } else if (row.detail) {
@@ -9152,7 +9248,7 @@ function vmTransferIcons(row, project) {
   const arrows = ['upload', 'download'].map(direction => {
     const enabled = policy['file_' + direction];
     const icon = direction === 'upload' ? 'arrow-up' : 'arrow-down';
-    const title = `${direction === 'upload' ? 'Upload' : 'Download'} VM policy: ${enabled ? 'Enabled' : 'Disabled'}${row.detail ? '' : ' (configuration; refresh to verify VM policy)'}. Transfers also require the console service to enable this direction.`;
+    const title = `${direction === 'upload' ? 'Upload' : 'Download'} VM policy: ${enabled ? 'Enabled' : 'Disabled'}${row.detail ? '' : ' (refresh to verify VM policy)'}. Transfers also require the console service to enable this direction.`;
     return `<i class="bi bi-${icon} ${enabled ? 'text-success' : 'text-secondary'}" title="${escHtml(title)}" aria-label="${escHtml(title)}"></i><span class="visually-hidden">${direction}-${enabled ? 'enabled' : 'disabled'}</span>`;
   }).join('');
   return `<span class="vm-transfer-icons d-inline-flex flex-nowrap align-items-center ms-1" style="font-size: .85em; gap: 1px; line-height: 1; vertical-align: middle;" role="group" aria-label="VM upload and download policies">${arrows}</span>`;

@@ -251,7 +251,7 @@ class LxcFileTransferApiTests(unittest.TestCase):
         payload = {
             **self.payload,
             'destination': '/opt/new/parent/scenario files',
-            'relativePaths': ['bundle/a.txt', 'bundle/nested/b.txt'],
+            'relativePaths': ['bundle/a.txt', 'bundle/nested/deeper/b.txt'],
             'selectionType': 'folder',
         }
         with patch('app.routes.api._block_when_remote', return_value=None), \
@@ -283,8 +283,9 @@ class LxcFileTransferApiTests(unittest.TestCase):
         self.assertIn('/opt/new/parent/scenario files', ssh.commands[0])
         uploaded = next(iter(ssh.sftp.uploads.values()))
         with tarfile.open(fileobj=io.BytesIO(uploaded), mode='r:') as archive:
-            self.assertEqual(archive.getnames(), ['bundle', 'bundle/nested', 'bundle/a.txt', 'bundle/nested/b.txt'])
+            self.assertEqual(archive.getnames(), ['bundle', 'bundle/nested', 'bundle/nested/deeper', 'bundle/a.txt', 'bundle/nested/deeper/b.txt'])
             self.assertEqual(archive.extractfile('bundle/a.txt').read(), b'alpha')
+            self.assertEqual(archive.extractfile('bundle/nested/deeper/b.txt').read(), b'beta')
         self.assertIn('mkdir -p', ssh.commands[0])
         self.assertIn('rm -rf', ssh.commands[0])
         self.assertIn('mkdir -p -- /opt/new', ssh.commands[0])

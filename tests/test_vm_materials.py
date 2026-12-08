@@ -150,7 +150,8 @@ class VmMaterialsTests(unittest.TestCase):
                 getter = upstream.get_lxc_config if guest_type == 'lxc' else upstream.get_qemu_config
                 setter = upstream.set_lxc_options if guest_type == 'lxc' else upstream.set_qemu_options
                 getter.return_value = {'description': 'Human notes\n{"Scenario":"Old","User":"old-user"}\n' +
-                                       json.dumps({'AccessForge': {'custom': 'preserved', 'materials': []}})}
+                                       json.dumps({'AccessForge': {'custom': 'preserved', 'materials': [],
+                                                                   'file_upload': True, 'file_download': False}})}
                 with patch.object(api, 'ProxmoxClient', return_value=upstream), patch.object(
                     api, '_resolve_targets_to_vm_info', return_value=([target], [], [])):
                     result = self.client.post('/api/projects/p/instances/actions/apply_scenario', json={'targets': [target]})
@@ -164,12 +165,15 @@ class VmMaterialsTests(unittest.TestCase):
                 self.assertEqual(published['materials'], LINKS)
                 self.assertEqual(published['Material Category'], 'Networking')
                 self.assertEqual(published['custom'], 'preserved')
+                self.assertEqual(read_policy(description), {'file_upload': True, 'file_download': False})
 
     def test_new_qemu_and_lxc_clones_receive_materials(self):
         for guest_type in ('qemu', 'lxc'):
             with self.subTest(guest_type=guest_type):
                 project = self.store.get('p')
                 project.vms[0].vm_type = guest_type
+                project.vms[0].file_upload = True  # legacy template setting must not enable new clones
+                project.vms[0].file_download = True
                 self.store.upsert(project)
                 upstream = MagicMock()
                 upstream.list_nodes.return_value = [{'node': 'node'}]
@@ -197,6 +201,7 @@ class VmMaterialsTests(unittest.TestCase):
                 self.assertTrue(published)
                 self.assertEqual(published[-1]['materials'], LINKS)
                 self.assertEqual(published[-1]['Material Category'], 'Networking')
+                self.assertEqual(read_policy(descriptions[0]), {'file_upload': False, 'file_download': False})
 
 
 class MaterialNormalizationTests(unittest.TestCase):

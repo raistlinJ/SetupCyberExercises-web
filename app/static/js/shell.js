@@ -2127,6 +2127,9 @@ const ConsoleDock = (() => {
                 let statusClass = 'text-success';
                 if (status === 'error' || status === 'failed') { statusLabel = 'Failed'; statusClass = 'text-danger'; }
                 else if (status === 'cancelled' || status === 'canceled') { statusLabel = 'Cancelled'; statusClass = 'text-muted'; }
+                else if (item.label === 'Export project' && String(item.message || '').startsWith('Export incomplete')) {
+                  statusLabel = 'Incomplete'; statusClass = 'text-warning';
+                }
                 const durationMs = Number(item.durationMs);
                 let durationMeta = '';
                 if (Number.isFinite(durationMs) && durationMs > 0) {
@@ -2150,6 +2153,9 @@ const ConsoleDock = (() => {
                 const errorMeta = (status === 'failed' || status === 'error') && item.errorMessage
                   ? `<div class="queue-meta queue-result-error text-danger small">${escapeHtml(item.errorMessage)}</div>`
                   : '';
+                const exportLink = item.label === 'Export project' && item.projectId
+                  ? `<a class="btn btn-sm btn-outline-primary mt-2" href="/static/exports.html?id=${encodeURIComponent(item.projectId)}">View export and retry missing files</a>`
+                  : '';
                 return `<li class="queue-item queue-item-completed">`
                   + `<span class="queue-index">${idx+1}</span>`
                   + `<div class="queue-completed-content"><div class="queue-completed-heading">`
@@ -2162,6 +2168,7 @@ const ConsoleDock = (() => {
                   + `${cancelMeta}`
                   + `</div>`
                   + `${errorMeta}`
+                  + `${exportLink}`
                   + agentQueueTranscriptButton(item)
                   + `<details data-queue-result="${escapeHtml(String(item.id))}" class="queue-results"${openResults.has(String(item.id)) ? ' open' : ''}>`
                   + `<summary>View results</summary>`

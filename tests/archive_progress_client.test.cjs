@@ -88,7 +88,10 @@ test('configuration export opens its progress modal before queue submission and 
   const {node, sandbox} = browser();
   let visible = false;
   const timers = [];
-  sandbox.bootstrap = {Modal: class {show(){visible = true;} hide(){}}};
+  sandbox.bootstrap = {Modal: class {
+    static getOrCreateInstance() { return new this(); }
+    show(){visible = true;} hide(){}
+  }};
   sandbox.readBestProxCreds = () => ({});
   sandbox.setTimeout = callback => timers.push(callback);
   sandbox.alert = message => {throw new Error(message);};
@@ -113,6 +116,33 @@ test('configuration export opens its progress modal before queue submission and 
   assert.equal(node('exp-prog-bar')['aria-valuenow'], '100');
   assert.equal(node('exp-download-final').href, '/api/projects/project/exports/export-child/download');
   assert.match(node('exp-detail').textContent, /ZIP size: 2\.00 KB/);
+});
+
+test('incomplete export displays missing files and a retry action', async () => {
+  const {node, sandbox} = browser();
+  const timers = [];
+  sandbox.bootstrap = {Modal: class {
+    static getOrCreateInstance() { return new this(); }
+    show() {} hide() {}
+  }};
+  sandbox.readBestProxCreds = () => ({username:'root@pam', password:'secret'});
+  sandbox.setTimeout = callback => timers.push(callback);
+  sandbox.alert = message => {throw new Error(message);};
+  sandbox.ServerQueue = {
+    async submit() {return {id:1};},
+    async wait() {return {status:'completed'};},
+    async result() {return Response.json({job:'child'});},
+  };
+  sandbox.http = async () => ({id:'child', status:'incomplete', progress:100, downloadReady:true,
+    downloadPath:'/exports/partial.zip', missing_vms:['participant'], missing_files:['materials/readme.txt'], log:[]});
+  vm.runInContext(functionSource('startExportJob'), sandbox);
+  await sandbox.startExportJob('project', {includeVms:true});
+  await timers.shift()();
+  assert.match(node('exp-status').textContent, /participant.*materials\/readme.txt/);
+  assert.match(node('exp-missing-summary').textContent, /Retry missing files/);
+  assert.equal(node('exp-retry-missing').textContent, 'Retry missing (2)');
+  assert.equal(typeof node('exp-retry-missing').onclick, 'function');
+  assert.equal(node('exp-open-folder').disabled, false);
 });
 
 test('cancelling a queued import does not try to read a child result that may not exist', async () => {

@@ -7148,10 +7148,6 @@ function renderProjectCard(p) {
             <input class="form-check-input" type="checkbox" ${v.viewable_to_user ? 'checked' : ''} onchange="saveVM('${p.id}','${escHtml(v.name)}', {viewable_to_user: this.checked})">
             <label class="form-check-label">User-Accessible</label>
           </div>
-          ${v.viewable_to_user && v.vm_type !== 'lxc' ? `<div class="d-flex gap-2 small" title="VM policy; transfers also require the console service to enable the direction, guest agents and Proxmox permissions">
-            <label class="form-check"><input class="form-check-input" type="checkbox" ${v.file_upload ? 'checked' : ''} onchange="saveVM('${p.id}','${escHtml(v.name)}', {file_upload: this.checked})"> Upload</label>
-            <label class="form-check"><input class="form-check-input" type="checkbox" ${v.file_download ? 'checked' : ''} onchange="saveVM('${p.id}','${escHtml(v.name)}', {file_download: this.checked})"> Download</label>
-          </div>` : ''}
           <label class="form-check small mb-0" title="Configure this QEMU VM as a CORE gateway with a required Internet uplink">
             <input class="form-check-input" type="checkbox" id="vm-${p.id}-${i}-proxy-enabled" ${isCoreProxyVm(v) ? 'checked' : ''}
               onchange="toggleVmProxy('${p.id}',${i})" ${v.vm_type === 'lxc' ? 'disabled' : ''}> CORE Gateway
@@ -9420,7 +9416,7 @@ function _renderArchiveProgress(prefix, state, { upload = false, uploading = fal
     const failed = ['error', 'cancelled'].includes(state.status);
     if (percent != null || !failed) bar.style.width = `${percent ?? 100}%`;
     bar.textContent = percent == null ? (failed ? state.status : 'Working…') : `${percent}%`;
-    bar.classList.toggle('progress-bar-animated', !['completed', 'error', 'cancelled'].includes(state.status));
+    bar.classList.toggle('progress-bar-animated', !['completed', 'incomplete', 'error', 'cancelled'].includes(state.status));
     if (percent == null) bar.removeAttribute('aria-valuenow'); else bar.setAttribute('aria-valuenow', String(percent));
     bar.setAttribute('aria-valuetext', parts.join(' · ') || 'Waiting to start');
   }
@@ -9884,7 +9880,7 @@ async function startExportJob(pid, opts) {
   } catch { }
   // Read Proxmox session creds from sessionStorage
   const creds = readBestProxCreds(pid) || {};
-  const body = { includeCreds: !!opts.includeCreds, includeVms: !!opts.includeVms, includeNotifyAudio: opts.includeNotifyAudio !== false, includeMaterials: opts.includeMaterials !== false, username: creds.username || '', password: creds.password || '' };
+  const body = { includeCreds: !!opts.includeCreds, includeVms: !!opts.includeVms, includeNotifyAudio: opts.includeNotifyAudio !== false, includeMaterials: opts.includeMaterials !== false, username: creds.username || '', password: creds.password || '', retryExportId: opts.retryExportId || '' };
   if (body.includeVms && (!body.username || !body.password)) { alert('Please log into Proxmox (Authenticate to Proxmox) before exporting VMs.'); return; }
   // Ensure console dock shows debug-level messages
   try { if (window.shell && shell.enableConsoleDebug) shell.enableConsoleDebug(true); } catch { }
@@ -9900,14 +9896,18 @@ async function startExportJob(pid, opts) {
     const log = document.getElementById('exp-log');
     const dl = document.getElementById('exp-download-final');
     const openBtn = document.getElementById('exp-open-folder');
+    const retryBtn = document.getElementById('exp-retry-missing');
+    const missingSummary = document.getElementById('exp-missing-summary');
     const pathNote = document.getElementById('exp-path-note');
     if (bar) { bar.style.width = '0%'; bar.textContent = '0%'; bar.setAttribute('aria-valuenow', '0'); }
     if (stat) stat.textContent = 'Queued…';
     if (log) log.textContent = 'Waiting…';
     if (dl) { dl.classList.add('disabled'); dl.href = '#'; dl.setAttribute('aria-disabled', 'true'); }
     if (openBtn) { openBtn.disabled = true; }
+    if (retryBtn) { retryBtn.classList.add('d-none'); retryBtn.onclick = null; }
+    if (missingSummary) { missingSummary.textContent = ''; missingSummary.classList.add('d-none'); }
     if (pathNote) { pathNote.textContent = ''; }
-    const m = new bootstrap.Modal(modalEl);
+    const m = bootstrap.Modal.getOrCreateInstance(modalEl);
     m.show();
     const closeButton = document.getElementById('exp-close-btn');
     if (closeButton) closeButton.onclick = () => m.hide();
@@ -9957,10 +9957,11 @@ async function startExportJob(pid, opts) {
           const saved = await http('GET', `/api/projects/${encodeURIComponent(pid)}/exports`);
           const record = saved.exports?.find(item => item.id === resp.job);
           if (!record) throw new Error('Waiting for this export’s result');
-          const count = body.includeVms ? 6 : 3;
-          s = { status: 'completed', progress: 100, step: count, total_steps: count, phase_progress: 100,
+          const count = body.includeVms ? 7 : 4;
+          s = { id: resp.job, status: record.incomplete ? 'incomplete' : 'completed', progress: 100, step: count, total_steps: count, phase_progress: 100,
             downloadReady: record.exists !== false, downloadPath: record.local_path,
-            archive_bytes: record.size, message: 'Export complete; ZIP ready to download', log: [] };
+            archive_bytes: record.size, missing_vms: record.missing_vms || [], missing_files: record.missing_files || [],
+            message: record.incomplete ? 'Export incomplete; retry missing files' : 'Export complete; ZIP ready to download', log: [] };
         }
         _renderArchiveProgress('exp', s);
         if (Array.isArray(s.log)) {
@@ -9995,7 +9996,7 @@ async function startExportJob(pid, opts) {
             }
           } catch { }
         } else if (log) { log.textContent = ''; }
-        if (s.status === 'completed') {
+        if (s.status === 'completed' || s.status === 'incomplete') {
           completed = true;
           const hasDl = !!s.downloadReady;
           const href = hasDl ? `/api/projects/${encodeURIComponent(pid)}/exports/${encodeURIComponent(resp.job)}/download` : '#';
@@ -10004,21 +10005,30 @@ async function startExportJob(pid, opts) {
             dl.href = href;
             dl.classList.toggle('disabled', !hasDl);
             dl.setAttribute('aria-disabled', String(!hasDl));
-            dl.textContent = 'Download ZIP';
+            dl.textContent = s.status === 'incomplete' ? 'Download partial ZIP' : 'Download ZIP';
+          }
+          if (retryBtn && s.status === 'incomplete') {
+            const missing = [...(s.missing_vms || []), ...(s.missing_files || [])];
+            retryBtn.textContent = `Retry missing (${missing.length})`;
+            retryBtn.title = missing.join(', ');
+            retryBtn.classList.remove('d-none');
+            retryBtn.onclick = () => startExportJob(pid, { ...opts, retryExportId: resp.job });
+            if (stat) stat.textContent = `Export incomplete. Missing: ${missing.join(', ')}`;
+            if (missingSummary) {
+              missingSummary.textContent = `The saved ZIP is missing: ${missing.join(', ') || 'one or more expected files'}. Retry missing files below, or review this export on the Exports page.`;
+              missingSummary.classList.remove('d-none');
+            }
           }
           if (pathNote) { pathNote.textContent = s.downloadPath ? `Saved: ${s.downloadPath}` : ''; }
           if (openBtn) {
-            openBtn.disabled = !s.downloadPath;
+            openBtn.disabled = false;
             openBtn.onclick = async () => {
               try {
-                // Find export id in list by matching path (best-effort): refresh Exports page later
-                // For immediate UX, ask backend to reveal by id isn't available here; fallback to just opening downloads dir.
-                // We can navigate to Exports page where Open Folder is available per export.
                 window.location.href = `/static/exports.html?id=${encodeURIComponent(pid)}`;
               } catch { }
             };
           }
-          try { (window.shell && shell.logSuccess) ? shell.logSuccess('Export completed and ready to download') : console.log('Export completed and ready'); } catch { }
+          if (s.status === 'completed') try { (window.shell && shell.logSuccess) ? shell.logSuccess('Export completed and ready to download') : console.log('Export completed and ready'); } catch { }
           return; // stop polling
         }
         if (s.status === 'error' || s.status === 'cancelled') { return; }
@@ -10084,6 +10094,26 @@ async function gateExportThroughProxLogin(pid, opts) {
   const m = new bootstrap.Modal(modalEl);
   m.show();
 }
+
+window.addEventListener('DOMContentLoaded', async () => {
+  const params = new URLSearchParams(window.location.search);
+  const retryExportId = params.get('retryExportId');
+  const pid = params.get('projectId');
+  if (!retryExportId || !pid) return;
+  history.replaceState(null, '', window.location.pathname);
+  try {
+    const data = await http('GET', `/api/projects/${encodeURIComponent(pid)}/exports`);
+    const record = (data.exports || []).find(item => item.id === retryExportId);
+    if (!record || !record.incomplete) throw new Error('Incomplete export was not found');
+    const opts = { includeCreds: record.include_creds, includeVms: !!record.include_vms,
+      includeNotifyAudio: record.include_notify_audio !== false,
+      includeMaterials: record.include_materials !== false, retryExportId };
+    if (opts.includeVms) await gateExportThroughProxLogin(pid, opts);
+    else await startExportJob(pid, opts);
+  } catch (e) {
+    alert(`Cannot retry export: ${e?.message || e}`);
+  }
+});
 
 async function exportProxLoginSave() {
   const exportNext = window.__EXPORT_NEXT__;

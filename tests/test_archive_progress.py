@@ -11,6 +11,17 @@ from app import create_app
 from app.archive_progress import ArchiveEntries, ArchiveProgress
 
 
+def test_export_stream_checks_remote_exit_status(monkeypatch):
+    from app.routes.api import _ssh_run_stream
+
+    output = io.BytesIO(b'backup failed\n')
+    output.channel = type('Channel', (), {'recv_exit_status': lambda self: 1})()
+    monkeypatch.setattr('app.routes.api._ssh_run_cmd',
+                        lambda *args, **kwargs: (output, io.BytesIO()))
+    with pytest.raises(RuntimeError, match='exited 1'):
+        _ssh_run_stream(None, 'vzdump 101', check_exit=True)
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv('DATA_DIR', str(tmp_path))
@@ -60,17 +71,17 @@ def test_configuration_export_exposes_live_zip_steps_bytes_and_download(client, 
             assert response.status_code == 200
             assert started.wait(3)
             state = client.get(f'/api/projects/{pid}/export/status').get_json()
-            assert (state['step'], state['total_steps']) == (2, 3)
+            assert (state['step'], state['total_steps']) == (2, 4)
             assert state['phase'] == 'zip'
             assert 0 < state['bytes_done'] < state['bytes_total']
             assert 0 < state['file_bytes_done'] < state['file_bytes_total'] == len(payload)
-            assert 33 <= state['progress'] < 67
+            assert 25 <= state['progress'] < 50
             assert 0 < state['phase_progress'] < 100
             assert state['current'].startswith('materials/')
     finally:
         release.set()
     final = wait_finished(client, f'/api/projects/{pid}/export/status')
-    assert (final['step'], final['total_steps'], final['progress']) == (3, 3, 100)
+    assert (final['step'], final['total_steps'], final['progress']) == (4, 4, 100)
     exported = client.get(f'/api/projects/{pid}/export/download')
     assert final['archive_bytes'] == len(exported.data)
     with zipfile.ZipFile(io.BytesIO(exported.data)) as archive:
@@ -211,7 +222,7 @@ def test_vm_export_exposes_download_bytes_and_uses_reported_backup_percentage(cl
         assert response.status_code == 200
         assert started.wait(3)
         state = client.get(f'/api/projects/{pid}/export/status').get_json()
-        assert (state['step'], state['total_steps']) == (3, 6)
+        assert (state['step'], state['total_steps']) == (3, 7)
         assert state['bytes_done'] == 1024 * 1024
         assert state['bytes_total'] == len(payload)
         assert state['current'] == 'vm-one/backup.vma.zst'
@@ -224,6 +235,132 @@ def test_vm_export_exposes_download_bytes_and_uses_reported_backup_percentage(cl
     exported = client.get(f'/api/projects/{pid}/export/download')
     with zipfile.ZipFile(io.BytesIO(exported.data)) as archive:
         assert archive.read('backups/vm-one/backup.vma.zst') == payload
+
+
+def test_missing_vm_backup_is_reported_and_retry_only_runs_failed_vm(client, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from app.storage.projects import ProjectStore, VMConfig
+
+    pid = client.post('/api/projects', json={'name': 'Retry VM export'}).get_json()['id']
+    store = ProjectStore(client.application.config['DATA_DIR'])
+    project = store.get(pid)
+    project.proxmox_url = 'https://proxmox.example.test:8006'
+    project.vms = [VMConfig(name='participant', vmid=101), VMConfig(name='victim', vmid=102)]
+    store.upsert(project)
+    attempts = []
+    retrying = False
+
+    class SFTP:
+        def listdir(self, path):
+            if path.endswith('/participant'):
+                return ['backup.vma.zst'] if retrying else ['backup.log']
+            return ['backup.vma.zst']
+
+        def stat(self, path):
+            return SimpleNamespace(st_size=3)
+
+        def close(self):
+            pass
+
+    ssh = SimpleNamespace(open_sftp=SFTP, close=lambda: None)
+    monkeypatch.setattr('app.routes.api.ProxmoxClient', lambda **kwargs: SimpleNamespace(list_nodes=lambda: []))
+    monkeypatch.setattr('app.routes.api._ssh_connect', lambda *args: ssh)
+    monkeypatch.setattr('app.routes.api._ssh_run_cmd', lambda *args, **kwargs: (io.BytesIO(), io.BytesIO()))
+
+    def stream(_ssh, cmd, **kwargs):
+        vmid = cmd.split()[1]
+        attempts.append(vmid)
+        return ('ERROR: Backup of VM 101 failed - Broken pipe', '') if vmid == '101' and not retrying else ('', '')
+
+    def download(_ssh, remote, local, size, **kwargs):
+        Path(local).parent.mkdir(parents=True, exist_ok=True)
+        Path(local).write_bytes(b'abc')
+        if kwargs.get('callback'):
+            kwargs['callback'](3)
+
+    monkeypatch.setattr('app.routes.api._ssh_run_stream', stream)
+    monkeypatch.setattr('app.routes.api.download_backup', download)
+    url = f'/api/projects/{pid}/export'
+    body = {'includeVms': True, 'username': 'root@pam', 'password': 'test'}
+    first_id = client.post(url + '/start', json=body).get_json()['job']
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        first = client.get(url + '/status').get_json()
+        if first['status'] in {'incomplete', 'error'}:
+            break
+        time.sleep(0.01)
+    assert first['status'] == 'incomplete', first
+    assert first['missing_vms'] == ['participant']
+    assert attempts == ['101', '102']
+    listed = client.get(f'/api/projects/{pid}/exports').get_json()['exports']
+    assert listed[0]['incomplete'] is True
+    assert store.get(pid).exports[0]['missing_vms'] == ['participant']
+    assert store.get(pid).exports[0]['include_materials'] is True
+    with zipfile.ZipFile(listed[0]['local_path']) as archive:
+        assert archive.read('backups/victim/backup.vma.zst') == b'abc'
+        assert not any(name.startswith('backups/participant/') and name.endswith('.vma.zst')
+                       for name in archive.namelist())
+
+    (Path(client.application.config['DATA_DIR']) / 'exports' / f'{pid}_{first_id}' /
+     'backups' / 'victim' / 'backup.vma.zst').unlink()
+    retrying = True
+    second_id = client.post(url + '/start', json={**body, 'retryExportId': first_id}).get_json()['job']
+    assert second_id != first_id
+    second = wait_finished(client, url + '/status')
+    assert second['missing_vms'] == []
+    assert attempts == ['101', '102', '101']
+    with zipfile.ZipFile(second['downloadPath']) as archive:
+        assert archive.read('backups/victim/backup.vma.zst') == b'abc'
+        assert archive.read('backups/participant/backup.vma.zst') == b'abc'
+
+
+def test_completed_vm_backup_ignores_notification_failure(client, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from app.storage.projects import ProjectStore, VMConfig
+
+    pid = client.post('/api/projects', json={'name': 'Notification failure export'}).get_json()['id']
+    store = ProjectStore(client.application.config['DATA_DIR'])
+    project = store.get(pid)
+    project.proxmox_url = 'https://proxmox.example.test:8006'
+    project.vms = [VMConfig(name='participant', vmid=101)]
+    store.upsert(project)
+
+    class SFTP:
+        def listdir(self, path):
+            return ['backup.vma.zst']
+
+        def stat(self, path):
+            return SimpleNamespace(st_size=3)
+
+        def close(self):
+            pass
+
+    ssh = SimpleNamespace(open_sftp=SFTP, close=lambda: None)
+    monkeypatch.setattr('app.routes.api.ProxmoxClient', lambda **kwargs: SimpleNamespace(list_nodes=lambda: []))
+    monkeypatch.setattr('app.routes.api._ssh_connect', lambda *args: ssh)
+    monkeypatch.setattr('app.routes.api._ssh_run_cmd', lambda *args, **kwargs: (io.BytesIO(), io.BytesIO()))
+    monkeypatch.setattr('app.routes.api._ssh_run_stream', lambda *args, **kwargs: (
+        'INFO: Finished Backup of VM 101 (00:00:10)\n'
+        'INFO: Backup job finished successfully\n'
+        'ERROR: could not notify via target `mail-to-root`: no recipients provided',
+        'job errors', 255))
+
+    def download(_ssh, remote, local, size, **kwargs):
+        Path(local).parent.mkdir(parents=True, exist_ok=True)
+        Path(local).write_bytes(b'abc')
+
+    monkeypatch.setattr('app.routes.api.download_backup', download)
+    response = client.post(f'/api/projects/{pid}/export/start', json={
+        'includeVms': True, 'username': 'root@pam', 'password': 'test',
+    })
+    assert response.status_code == 200
+    final = wait_finished(client, f'/api/projects/{pid}/export/status')
+    assert final['missing_vms'] == []
+    assert final['per_vm'][0]['status'] == 'done'
+    with zipfile.ZipFile(final['downloadPath']) as archive:
+        assert archive.read('backups/participant/backup.vma.zst') == b'abc'
 
 
 def test_vm_import_exposes_bytes_while_unzipping_and_uploading_backup(client, monkeypatch):

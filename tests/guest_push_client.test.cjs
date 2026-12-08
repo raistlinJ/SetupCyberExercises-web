@@ -14,7 +14,9 @@ function pushDialog(owner, permissions, selectionType = 'file', options = {}) {
   for (const [id, value] of Object.entries({
     'lxc-push-destination': options.destination ?? '/opt/scenario', 'lxc-push-owner': owner,
     'lxc-push-permissions': permissions, 'lxc-push-error': '', 'lxc-push-confirm': '',
-    'lxc-push-files': '', 'lxc-push-folder': '', 'lxc-push-csv-mode': '', 'lxc-push-csv': '',
+    'lxc-push-files': '', 'lxc-push-folder': '', 'lxc-push-folder-drop': '',
+    'lxc-push-folder-count': '', 'lxc-push-flat-confirm-group': '', 'lxc-push-flat-confirm': '',
+    'lxc-push-csv-mode': '', 'lxc-push-csv': '',
     'lxc-push-csv-group': '', 'lxc-push-upload-controls': '',
     'lxc-push-csv-source-location': options.sourceLocation || 'server',
   })) elements.set(id, { value, classList: { remove() {}, toggle(name, hidden) { this.hidden = hidden; } }, addEventListener(event, fn) { this[event] = fn; } });
@@ -34,7 +36,7 @@ function pushDialog(owner, permissions, selectionType = 'file', options = {}) {
   if (options.csv !== undefined) elements.get('lxc-push-csv').files = [new Blob([options.csv])];
   const file = new Blob(['hello']);
   file.name = 'hello.txt';
-  file.webkitRelativePath = selectionType === 'folder' ? 'bundle/hello.txt' : '';
+  file.webkitRelativePath = selectionType === 'folder' ? 'bundle/nested/hello.txt' : '';
   elements.get(`lxc-push-${selectionType === 'folder' ? 'folder' : 'files'}`).files = options.files || [file];
   let saved, queued;
   const sandbox = {
@@ -69,6 +71,12 @@ function pushDialog(owner, permissions, selectionType = 'file', options = {}) {
       await elements.get('lxc-push-csv').change();
     },
     async submit() { await elements.get('lxc-push-confirm').click(); return { saved, queued, error: elements.get('lxc-push-error').textContent }; },
+    async drop(entry) {
+      elements.get('lxc-push-folder').files = [];
+      await elements.get('lxc-push-folder-drop').drop({
+        preventDefault() {}, dataTransfer: { items: [{ kind: 'file', webkitGetAsEntry: () => entry }] },
+      });
+    },
   };
 }
 
@@ -80,9 +88,64 @@ test('push dialog persists advanced options for files and folders', async () => 
     assert.equal(saved.filePermissions, '0755');
     assert.equal(queued.persist.data.ownerOnRemote, 'www-data');
     assert.equal(queued.persist.data.filePermissions, '0755');
-    assert.equal(queued.persist.data.relativePaths[0], type === 'folder' ? 'bundle/hello.txt' : 'hello.txt');
+    assert.equal(queued.persist.data.relativePaths[0], type === 'folder' ? 'bundle/nested/hello.txt' : 'hello.txt');
     assert.equal(queued.runtimePayload, saved);
   }
+});
+
+test('Safari folder drop scans every directory batch and preserves deeply nested paths', async () => {
+  const fileEntry = (name) => ({
+    name, isFile: true,
+    file(resolve) { const file = new Blob([name]); file.name = name; resolve(file); },
+  });
+  const directoryEntry = (name, batches) => ({
+    name, isDirectory: true,
+    createReader() {
+      let index = 0;
+      return { readEntries(resolve) { resolve(batches[index++] || []); } };
+    },
+  });
+  const deep = directoryEntry('deeper', [[fileEntry('deep.txt')]]);
+  const nested = directoryEntry('nested', [[fileEntry('middle.txt')], [deep]]);
+  const root = directoryEntry('bundle', [[fileEntry('top.txt')], [nested]]);
+  const dialog = pushDialog('', '', 'folder');
+  await dialog.drop(root);
+  assert.match(dialog.elements.get('lxc-push-folder-count').textContent, /3 file\(s\) selected, 2 in subfolders/);
+  const { queued, error } = await dialog.submit();
+  assert.equal(error, '');
+  assert.deepEqual(Array.from(queued.persist.data.relativePaths), [
+    'bundle/top.txt', 'bundle/nested/middle.txt', 'bundle/nested/deeper/deep.txt',
+  ]);
+  assert.equal(queued.runtimePayload.files.length, 3);
+});
+
+test('folder picker cannot silently submit a shallow result', async () => {
+  const file = new Blob(['top']);
+  file.name = 'top.txt';
+  file.webkitRelativePath = 'bundle/top.txt';
+  const dialog = pushDialog('', '', 'folder', { files: [file] });
+  dialog.elements.get('lxc-push-folder').change();
+  assert.match(dialog.elements.get('lxc-push-folder-count').textContent, /0 in subfolders/);
+  const { queued, error } = await dialog.submit();
+  assert.equal(queued, undefined);
+  assert.match(error, /drag it into the drop area/);
+  dialog.elements.get('lxc-push-flat-confirm').checked = true;
+  const confirmed = await dialog.submit();
+  assert.ok(confirmed.queued);
+});
+
+test('folder scan failure does not queue a partial upload', async () => {
+  const dialog = pushDialog('', '', 'folder');
+  await dialog.drop({
+    name: 'bundle', isDirectory: true,
+    createReader() {
+      return { readEntries(resolve, reject) { reject(new Error('subfolder unavailable')); } };
+    },
+  });
+  assert.match(dialog.elements.get('lxc-push-folder-count').textContent, /subfolder unavailable/);
+  const { queued, error } = await dialog.submit();
+  assert.equal(queued, undefined);
+  assert.match(error, /Select a folder/);
 });
 
 test('push dialog rejects invalid options before storing or queueing files', async () => {
@@ -137,7 +200,7 @@ test('server uploads bypass failing or unavailable browser storage and send byte
       assert.equal(body.ownerOnRemote, 'www-data');
       assert.equal(body.filePermissions, '0755');
       assert.equal(body.destination, '/opt/scenario');
-      assert.equal(body.relativePaths[0], type === 'folder' ? 'bundle/hello.txt' : 'hello.txt');
+      assert.equal(body.relativePaths[0], type === 'folder' ? 'bundle/nested/hello.txt' : 'hello.txt');
       const uploaded = submission.get(step.files[0][1]);
       assert.equal(uploaded.name, 'hello.txt');
       assert.equal(await uploaded.text(), 'hello');

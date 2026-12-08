@@ -19,7 +19,11 @@ DeployForge supports exporting Projects to a ZIP bundle and importing them back 
   without another compression pass; configuration and logs are compressed normally.
 - Downloads verify the remote command's exit status and the expected byte count
   before accepting a file. Failed or cancelled transfers remove partial local
-  files; transfer failures stop the export and preserve the remote backups.
+  files. Failed transfers leave remote backups in place.
+- After writing the ZIP, export verifies its members and checks that every VM has
+  a backup archive and every selected project material is present. Missing files
+  mark the export incomplete. The progress dialog and Exports page offer a retry
+  that runs only missing VM backups and reuses backups already downloaded.
 
 See also: `docs/api.md`.
 

@@ -947,6 +947,12 @@ class ProjectStore:
                                         rec["size"] = int(item.get("size") or 0)
                                     except Exception:
                                         rec["size"] = 0
+                                for option in ("include_notify_audio", "include_materials"):
+                                    if option in item:
+                                        rec[option] = bool(item[option])
+                                for missing in ("missing_vms", "missing_files"):
+                                    if missing in item:
+                                        rec[missing] = [str(value) for value in (item[missing] or []) if value]
                                 out.append(rec)
                         base["exports"] = out
                 except Exception:

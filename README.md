@@ -401,9 +401,9 @@ docker compose up --build -d app
 docker compose up --build -d proxclient
 ```
 
-In **Configuration**, QEMU VM templates marked **User-Accessible** show **Upload** and **Download** checkboxes. Administrators can save these defaults and synchronize them to all existing instance VMs of that template using the active Proxmox credentials or project API token. Failed synchronization is reported; verify live policy in VM Manager after resolving it. New clones receive explicit defaults, and applying scenario notes reapplies them. Unchecking User-Accessible clears both defaults and revokes transfer policy when access is synchronized.
+New VMs start with upload and download disabled. Configure each existing instance in **VM Manager**; applying scenario notes preserves its current transfer policy. Changing **User-Accessible** in Configuration resets transfer policy to disabled when access is synchronized.
 
-In **VM Manager**, ↑ and ↓ next to the glasses indicate upload/download policy (green enabled, gray disabled). Before live inventory is refreshed, these reflect template configuration; after refresh they reflect each VM's Notes. Use **Clipboard Access → Configure file transfer** to manage both directions for the selected VMs, including multi-project selections.
+In **VM Manager**, ↑ and ↓ next to the glasses indicate upload/download policy (green enabled, gray disabled). Before live inventory is refreshed, they show disabled; after refresh they reflect each VM's Notes. Use **Clipboard Access → Configure file transfer** to manage both directions for the selected QEMU VMs, including multi-project selections. LXC does not support this SPICE console transfer policy.
 
 Policies are stored as a separate JSON object in Proxmox VM Notes:
 

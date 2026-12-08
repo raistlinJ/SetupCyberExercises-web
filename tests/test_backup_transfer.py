@@ -121,7 +121,7 @@ def test_stalled_stream_times_out_and_cleans_up(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('mode', ['truncated', 'remote_error', 'cancelled'])
-def test_vm_export_stops_on_failed_download_without_packaging_or_deleting_remote_backups(tmp_path, monkeypatch, mode):
+def test_vm_export_marks_failed_download_incomplete_and_preserves_remote_backups(tmp_path, monkeypatch, mode):
     from app import create_app
     from app.routes.api import _ACTIVE_JOBS, _job_key
     from app.storage.projects import ProjectStore, VMConfig
@@ -174,13 +174,13 @@ def test_vm_export_stops_on_failed_download_without_packaging_or_deleting_remote
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         state = client.get(f'/api/projects/{pid}/export/status').get_json()
-        if state['status'] in {'error', 'cancelled', 'completed'}:
+        if state['status'] in {'incomplete', 'error', 'cancelled', 'completed'}:
             break
         time.sleep(0.01)
-    assert state['status'] == ('cancelled' if mode == 'cancelled' else 'error'), state
-    assert not state['downloadReady']
-    assert not store.get(pid).exports
-    assert not list(tmp_path.rglob('*.zip'))
+    assert state['status'] == ('cancelled' if mode == 'cancelled' else 'incomplete'), state
+    assert state['downloadReady'] is (mode != 'cancelled')
+    assert len(store.get(pid).exports) == (0 if mode == 'cancelled' else 1)
+    assert state['missing_vms'] == ([] if mode == 'cancelled' else ['vm-one'])
     assert not list(tmp_path.rglob('*.part'))
     assert not any(cmd.startswith('rm -rf') for cmd in commands)
     assert sftp.closed and channel.closed
