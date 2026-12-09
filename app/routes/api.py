@@ -7057,7 +7057,7 @@ def instances_nets_remove(pid: str):
 
 @api_bp.route("/projects/<pid>/instances/actions/users_create", methods=["POST"])
 def instances_users_create(pid: str):
-    """Create Proxmox user(s) and pools for selected instance credential usernames and add selected VMs to the pools."""
+    """Ensure selected instances have Proxmox users and pools, then assign selected guests to those pools."""
     _start_job(pid, 'users_create')
     s = _store()
     proj = s.get(pid)
@@ -7182,7 +7182,7 @@ def instances_users_create(pid: str):
             return False
         return False
 
-    for idx in _job_items(pid, indices, 'users', 'Creating users and permissions for', label=lambda i: _instance_progress_label(proj, i), summary=lambda: f'{len(errors)} errors'):
+    for idx in _job_items(pid, indices, 'users', 'Setting up users and pools for', label=lambda i: _instance_progress_label(proj, i), summary=lambda: f'{len(errors)} errors'):
         mlist = by_index.get(idx, [])
         if _is_cancelled(pid):
             errors.append({ 'reason': 'cancelled' })
@@ -7198,31 +7198,30 @@ def instances_users_create(pid: str):
             # Default realm 'pve'
             userid = f"{uname}@pve"
             poolid = re.sub(r"[^A-Za-z0-9_-]+", "", str(uname))
-            # Create user if missing, else warn-once and continue
+            # Ensure the user and pool are ready before assigning guests.
             try:
                 existing_user = client.get_user(userid)
                 if existing_user is not None or userid in created_users_set:
-                    _add_notice_once({ 'index': idx, 'reason': f'user {userid} already exists; not creating' })
+                    _add_notice_once({ 'index': idx, 'reason': f'Using existing user {userid}' })
                 else:
                     client.create_user(userid, password=upass or None, enable=True, comment=f"Auto-created for instance {idx}")
                     created_users.append({ 'index': idx, 'userid': userid })
                     created_users_set.add(userid)
             except Exception as e:
                 errors.append({ 'index': idx, 'reason': f'user create failed: {e}' })
-            # Create pool if missing, else warn-once and continue
-            try:
-                if not poolid:
-                    errors.append({ 'index': idx, 'reason': 'no pool id (credential username empty or invalid)' })
-                else:
+                continue
+            if poolid:
+                try:
                     existing_pool = client.get_pool(poolid)
                     if existing_pool is not None or poolid in created_pools_set:
-                        _add_notice_once({ 'index': idx, 'reason': f'pool {poolid} already exists; not creating' })
+                        _add_notice_once({ 'index': idx, 'reason': f'Using existing pool {poolid}' })
                     else:
                         client.create_pool(poolid, comment=f"Auto-created for {userid}")
                         created_pools.append({ 'index': idx, 'pool': poolid })
                         created_pools_set.add(poolid)
-            except Exception as e:
-                errors.append({ 'index': idx, 'reason': f'pool create failed: {e}' })
+                except Exception as e:
+                    errors.append({ 'index': idx, 'reason': f'pool create failed: {e}' })
+                    continue
             
             # Ensure AcostaPowerRollback role exists and assign it to the user on the POOL
             try:
@@ -7243,82 +7242,18 @@ def instances_users_create(pid: str):
                 except Exception:
                     pass
 
-            # Add members for selected VMs under this index (if any mapped)
+            # Assign only the selected guests to this instance's pool.
             if not poolid:
                 errors.append({ 'index': idx, 'reason': 'no pool id (credential username empty or invalid)' })
             else:
-                for m in (mlist or []):
-                    _job_current(pid, 'pool_membership', f'Updating pool {poolid} for {userid} on', m)
-                    # Add ALL mapped VMs to pool (reverted behavior)
-                    dbg = []
+                for m in mlist:
+                    _job_current(pid, 'pool_membership', f'Assigning to pool {poolid}', m)
                     try:
-                        try:
-                            current_app.logger.debug(f"add_pool_member: attempting pool={poolid} vmid={int(m['vmid'])}")
-                        except Exception:
-                            pass
-                        try:
-                            dbg.append(f"add_pool_member: attempting pool={poolid} vmid={int(m['vmid'])}")
-                        except Exception:
-                            pass
-                        client.add_pool_member(poolid, int(m['vmid']))
-                        added_members.append({ 'index': idx, 'pool': poolid, 'vmid': int(m['vmid']), 'name': m['name'], 'debug': dbg + [f"add_pool_member: success pool={poolid} vmid={int(m['vmid'])}"] })
-                        try:
-                            current_app.logger.debug(f"add_pool_member: success pool={poolid} vmid={int(m['vmid'])}")
-                        except Exception:
-                            pass
+                        vmid = int(m['vmid'])
+                        client.move_pool_member(poolid, vmid)
+                        added_members.append({ 'index': idx, 'pool': poolid, 'vmid': vmid, 'name': m['name'] })
                     except Exception as e:
-                        # Treat legacy 501 (not implemented) as a notice, and try VM-config fallback to set pool
-                        msg = str(e)
-                        if ' 501' in msg or 'not implemented' in msg.lower():
-                            vm_node = m.get('node')
-                            vm_type = m.get('type', 'qemu')
-                            if not vm_node:
-                                try:
-                                    # Best-effort: scan nodes to find matching VMID
-                                    nodes = client.list_nodes()
-                                    for n in nodes:
-                                        try:
-                                            nn = n.get('node') or n.get('name') or ''
-                                            lst = client.list_qemu_vms(nn)
-                                            for ent in lst:
-                                                if int(ent.get('vmid')) == int(m['vmid']):
-                                                    vm_node = nn
-                                                    vm_type = 'qemu'
-                                                    raise StopIteration
-                                            lst_lxc = client.list_lxc_vms(nn)
-                                            for ent in lst_lxc:
-                                                if int(ent.get('vmid')) == int(m['vmid']):
-                                                    vm_node = nn
-                                                    vm_type = 'lxc'
-                                                    raise StopIteration
-                                        except StopIteration:
-                                            break
-                                        except Exception:
-                                            continue
-                                except Exception:
-                                    vm_node = None
-                            if vm_node:
-                                try:
-                                    if vm_type == 'lxc':
-                                        client.set_lxc_options(node=vm_node, vmid=int(m['vmid']), options={ 'pool': poolid })
-                                    else:
-                                        client.set_qemu_options(node=vm_node, vmid=int(m['vmid']), options={ 'pool': poolid })
-                                    added_members.append({ 'index': idx, 'pool': poolid, 'vmid': int(m['vmid']), 'name': m['name'], 'via': 'vm-config', 'debug': dbg + [f"fallback:set_options pool={poolid} vmid={int(m['vmid'])} -> success"] })
-                                    notices.append({ 'index': idx, 'reason': f'pool members endpoint unsupported; set VM {m.get("vmid")} pool via config' })
-                                    try:
-                                        current_app.logger.debug(f"fallback:set_options pool={poolid} vmid={int(m['vmid'])} -> success")
-                                    except Exception:
-                                        pass
-                                except Exception as e2:
-                                    notices.append({ 'index': idx, 'reason': f'pool members endpoint unsupported; VM-config fallback failed for VM {m.get("vmid")}: {e2}' })
-                                    try:
-                                        current_app.logger.debug(f"fallback:set_options pool={poolid} vmid={int(m['vmid'])} -> failed: {e2}")
-                                    except Exception:
-                                        pass
-                            else:
-                                notices.append({ 'index': idx, 'reason': 'pool members endpoint unsupported; unable to locate VM node for VM-config fallback' })
-                        else:
-                            errors.append({ 'index': idx, 'name': m.get('name'), 'reason': f'add member failed: {e}' })
+                        errors.append({ 'index': idx, 'name': m.get('name'), 'reason': f'pool assignment failed for {poolid}: {e}' })
                 # ACLs: per-VM only for user-accessible VMs; no pool-level ACL grant
                 try:
                     try:
@@ -7463,6 +7398,12 @@ def instances_users_create(pid: str):
                     errors.append({ 'index': idx, 'reason': f'ACL setup failed: {e}' })
         except Exception as e:
             errors.append({ 'index': idx, 'reason': f'users_create failed: {e}' })
+    if added_members:
+        assigned_vmids = {member['vmid'] for member in added_members}
+        destination_pools = {member['pool'] for member in added_members}
+        for cached_pool, (_, cached_vmids) in list(_POOL_CACHE.items()):
+            if cached_pool in destination_pools or assigned_vmids.intersection(cached_vmids):
+                _POOL_CACHE.pop(cached_pool, None)
     _end_job(pid)
     return jsonify({ 'created_users': created_users, 'created_pools': created_pools, 'added_members': added_members, 'skipped': skipped, 'errors': errors, 'notices': notices })
 

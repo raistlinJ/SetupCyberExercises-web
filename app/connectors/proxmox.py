@@ -1287,6 +1287,42 @@ class ProxmoxClient:
             return True
         raise RuntimeError(f"Proxmox add pool member error {r.status_code}: {r.text}")
 
+    def move_pool_member(self, poolid: str, vmid: int) -> None:
+        """Assign a guest to a pool, transferring it atomically if it belongs to another pool."""
+        s = self._ensure_session()
+        pools_url = f"{self.base_url.rstrip('/')}/api2/json/pools"
+        url = f"{pools_url}/{requests.utils.quote(poolid, safe='')}"
+        vmid = int(vmid)
+        data = {'vms': vmid}
+        # Early Proxmox versions called the transfer flag 'transfer'. Versions before
+        # that can still add unassigned guests with a plain pool update.
+        for flag in ('allow-move', 'transfer', None):
+            payload = {**data, flag: 1} if flag else data
+            response = s.put(url, data=payload, timeout=30)
+            if response.status_code in (405, 501):
+                response = s.put(pools_url, data={**payload, 'poolid': poolid}, timeout=30)
+            if response.status_code < 400:
+                return
+            if response.status_code != 400 or flag is None:
+                break
+            try:
+                field_errors = response.json().get('errors') or {}
+            except ValueError:
+                break
+            if 'not defined in schema' not in str(field_errors.get(flag) or '').lower():
+                break
+
+        detail = f"{response.reason or ''} {response.text}".strip()
+        if f'VM {vmid} is already a pool member' in detail:
+            return
+        if response.status_code == 409:
+            try:
+                if any(str(member.get('vmid')) == str(vmid) for member in self.list_pool_members(poolid)):
+                    return
+            except (RuntimeError, requests.RequestException):
+                pass
+        raise RuntimeError(f"Proxmox pool assignment error {response.status_code}: {detail}")
+
     def remove_pool_member(self, poolid: str, vmid: int):
         """Remove a member from a pool using PUT on the pool resource with delete=1 and vmid.
         Some servers may not support this (501)."""

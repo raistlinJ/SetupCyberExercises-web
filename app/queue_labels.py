@@ -11,7 +11,7 @@ ACTION_LABELS = {
     'purge_leftovers': 'Clean up remaining resources',
     'nets_set': 'Assign network interfaces', 'nets_assign': 'Assign network interfaces',
     'nets_remove': 'Remove network interfaces', 'nets_clear': 'Remove network interfaces',
-    'users_create': 'Create users and permissions', 'users_delete': 'Delete users and pools',
+    'users_create': 'Create/Update User & Pool', 'users_delete': 'Delete users and pools',
     'users_perms': 'Set user permissions', 'users_access_sync': 'Sync user access',
     'users_orchestration_enable': 'Enable orchestration access (dangerous)',
     'users_orchestration_disable': 'Disable orchestration access',

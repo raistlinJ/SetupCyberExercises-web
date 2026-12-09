@@ -5199,7 +5199,7 @@ function friendlyActionName(action) {
     run_startup_cmds: 'Run Startup Commands',
     run_stored_cmds: 'Run Stored Commands',
     validate: 'Validate',
-    users_create: 'Create Users',
+    users_create: 'Create/Update User & Pool',
     users_delete: 'Delete Users',
     users_perms: 'Set User Perms',
     users_creds_check: 'Check Credential Sync',
@@ -7622,12 +7622,12 @@ async function vmActionExecForProject(action, opts = {}, PROJ = null) {
       const actionTitle = friendlyActionName(action) || action;
       try { shell.beginActionContext(actionTitle); } catch { }
       const setProg = (pct, text, detail) => setAp(pct, text, detail);
-      const actionVerb = action === 'users_create'
-        ? 'Creating'
+      const actionDetail = action === 'users_create'
+        ? 'Assigning selected VMs to user pools…'
         : (action === 'users_delete'
-          ? 'Deleting'
-          : (action === 'users_creds_check' ? 'Checking' : (action === 'users_creds_set' ? 'Syncing' : 'Updating')));
-      setProg(10, 'Preparing…', `${actionVerb} user/pool state…`);
+          ? 'Deleting user/pool state…'
+          : (action === 'users_creds_check' ? 'Checking user/pool state…' : (action === 'users_creds_set' ? 'Syncing user/pool state…' : 'Updating user/pool state…')));
+      setProg(10, 'Preparing…', actionDetail);
       const sess = readProxCreds(PROJ.id) || {};
       // Reuse precomputed targets from the current selection
       try { shell.step('Submitting user action'); } catch { }
@@ -7646,7 +7646,7 @@ async function vmActionExecForProject(action, opts = {}, PROJ = null) {
       const driftCount = Array.isArray(resp?.checked) ? resp.checked.filter(item => String(item?.status || '') !== 'ok').length : 0;
       const syncedCount = (Array.isArray(resp?.created_users) ? resp.created_users.length : 0) + (Array.isArray(resp?.updated_users) ? resp.updated_users.length : 0);
       const doneText = action === 'users_create'
-        ? 'Created/updated user/pool'
+        ? `Assigned ${resp?.added_members?.length || 0} VM(s) to pools`
         : (action === 'users_delete'
           ? 'Deleted user/pool'
           : (action === 'users_creds_check'
@@ -8409,12 +8409,12 @@ async function vmActionMultiExec(action, opts = {}) {
         continue;
       }
       if (action === 'users_create' || action === 'users_delete' || action === 'users_perms' || action === 'users_creds_check' || action === 'users_creds_set' || action === 'users_orchestration_enable' || action === 'users_orchestration_disable') {
-        const actionVerb = action === 'users_create'
-          ? 'Creating'
+        const actionDetail = action === 'users_create'
+          ? `Assigning selected VMs to user pools in ${projName}…`
           : (action === 'users_delete'
-            ? 'Deleting'
-            : (action === 'users_creds_check' ? 'Checking' : (action === 'users_creds_set' ? 'Syncing' : 'Updating')));
-        setAp(Math.max(20, pct), 'Working…', `${actionVerb} users in ${projName}…`);
+            ? `Deleting users in ${projName}…`
+            : (action === 'users_creds_check' ? `Checking users in ${projName}…` : (action === 'users_creds_set' ? `Syncing users in ${projName}…` : `Updating users in ${projName}…`)));
+        setAp(Math.max(20, pct), 'Working…', actionDetail);
         const resp = await makeReq(`/instances/actions/${action}`, { ...baseBody, targets,
           confirmed: opts.orchestrationConfirmed, expectedUsers: opts.orchestrationUsers?.[String(pid)] });
         ['created_users', 'created_pools', 'added_members', 'deleted_users', 'deleted_pools', 'updated_users', 'skipped', 'errors', 'notices'].forEach(k => addArr(k, resp[k], projName));
